@@ -1,6 +1,6 @@
 # Identity Paths builder: static page + a dependency-free Node server (scenario API, version stamp).
 # Base image pinned by digest; Dependabot proposes updates.
-FROM node:26-alpine@sha256:6f08a523443ddedf52941874c203475b0ad503e859ad70cb26ab8be9a517dbd5
+FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
 ARG APP_VERSION=dev
 ENV APP_VERSION=${APP_VERSION} NODE_ENV=production PORT=8080
 WORKDIR /app
