@@ -27,7 +27,7 @@ answers encoded with permanent codes, then a check character. The address bar al
 - Only the latest release is served. It opens older IDs when the path still exists, and otherwise says which answers it
   can no longer reproduce. To see exactly what a link showed, check out its tag and run `node tools/scenario.js <id>`.
 - `GET /identity-paths/api/scenarios/<id>` returns the decoded answers and whether the running version supports them.
-- Step and option codes are append-only (`CODES` in `site/index.html`); a test compares them with the last release tag.
+- Step and option codes are append-only (`CODES` in `site/js/scenario-id.mjs`); a test compares them with the last release tag.
 
 ## End-to-end results
 
@@ -47,11 +47,24 @@ only their public-safe results are committed here.
 
 ## Develop
 
-`site/index.html` is plain HTML, CSS and JavaScript; `server/server.js` serves it under `/identity-paths/` (no dependencies).
+Plain HTML, CSS and JavaScript modules: no framework, no build step, no runtime dependencies. `server/server.js` serves the page
+under `/identity-paths/`, and its stylesheet and modules under `/identity-paths/assets/<version>/`.
+
+| Path | Content |
+|---|---|
+| `site/index.html`, `site/style.css` | Markup, styles |
+| `site/js/steps.mjs`, `rules.mjs`, `wizard.mjs`, `state.mjs`, `data.mjs` | Questions, availability rules, pruning, the answers, reference data |
+| `site/js/derive.mjs` | Answers → blueprint: groups, metadata, warnings, notes |
+| `site/js/sequence.mjs`, `gen/*.mjs`, `plan.mjs` | Blueprint → sequence diagrams, generated files, "How to apply" |
+| `site/js/scenario-id.mjs`, `results.mjs`, `lab.mjs` | Scenario IDs, end-to-end results, lab badges |
+| `site/js/ui/*.mjs`, `main.mjs` | Everything that touches the page |
+| `site/js/logic.mjs` | All modules except the UI: what the server, tools and tests load |
+| `site/js/types.d.ts` | Shapes of the answers, the blueprint and the outputs, for the JSDoc types |
 
 ```bash
 make serve           # http://localhost:8080/identity-paths/
-npm ci && npm test   # wizard rules, scenario IDs, real-schema validation, deck ai sync conversion, consistency, jsdom render (test/README.md)
+npm ci && npm test   # wizard rules, scenario IDs, real-schema validation, deck ai sync conversion, consistency, rendering, Chrome (test/README.md)
+npm run typecheck    # JSDoc types
 node tools/scenario.js v1.0.0-1121203032020GS --out /tmp/sc   # decode an ID and write its generated files
 ```
 

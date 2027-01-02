@@ -2,11 +2,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { JSDOM } = require("jsdom");
-const { KONNECT, loadLogic, allPaths, runtimeClasses, render, label, pageHtml } = require("./lib/app");
+const { KONNECT, loadLogic, allPaths, runtimeClasses, render, label } = require("./lib/app");
+const { inlinedPage } = require("./lib/page");
 
 const X = loadLogic();
 const CLASSES = runtimeClasses(allPaths(X));
-const HTML = pageHtml();
+const HTML = inlinedPage();
 
 function openPage(saved, url = "https://builder.test/identity-paths/") {
   const dom = new JSDOM(HTML, {
@@ -142,9 +143,9 @@ test("a shared link opens the scenario, ignores what the browser remembered, and
   const other = CLASSES.find(c => c.product !== s.product);
   const w = openPage({ S: other, cur: "analytics" }, `https://builder.test/identity-paths/s/${id}`), doc = w.document;
   assert.equal(doc.getElementById("result").hidden, false);
-  assert.equal(text(doc.getElementById("sid")), X.scenarioId(s, X.APP_VERSION), "re-minted with the running version");
+  assert.equal(text(doc.getElementById("sid")), X.scenarioId(s, "dev"), "re-minted with the running version");
   assert.match(text(doc.getElementById("notice")), /Shared from v0\.9\.0/);
-  assert.equal(w.location.pathname, `/identity-paths/s/${X.scenarioId(s, X.APP_VERSION)}`);
+  assert.equal(w.location.pathname, `/identity-paths/s/${X.scenarioId(s, "dev")}`);
   doc.getElementById("b-reset").click();
   assert.equal(w.location.pathname, "/identity-paths/", "incomplete answers: base URL");
   w.close();
@@ -177,7 +178,7 @@ test("the home page starts empty; remembered answers wait behind Resume; Start o
   doc.getElementById("b-resume").click();
   assert.equal(doc.getElementById("result").hidden, false);
   assert.equal(doc.getElementById("notice").hidden, true);
-  assert.equal(w.location.pathname, `/identity-paths/s/${X.scenarioId(s, X.APP_VERSION)}`);
+  assert.equal(w.location.pathname, `/identity-paths/s/${X.scenarioId(s, "dev")}`);
   doc.getElementById("b-reset").click();
   assert.equal(w.localStorage.getItem("iwb"), null, "Start over forgets the answers");
   w.close();
@@ -202,7 +203,7 @@ test("analytics consent: banner until the visitor chooses, Consent Mode updated,
 
 test("How to apply strip renders and its links switch the code tab", () => {
   const s = CLASSES.find(c => c.deploy === "konnect" && c.record === "principals" && c.product === "api") || CLASSES.find(c => c.deploy === "self");
-  const w = openPage(null, `https://builder.test/identity-paths/s/${X.scenarioId(s, X.APP_VERSION)}`), doc = w.document;
+  const w = openPage(null, `https://builder.test/identity-paths/s/${X.scenarioId(s, "dev")}`), doc = w.document;
   const r = render(X, s);
   const plan = X.applyPlan(s, r.d, r.cfg, r.tabs);
   assert.equal(doc.querySelectorAll("#howto li.step").length, plan.length);

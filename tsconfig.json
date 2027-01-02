@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "checkJs": true, "allowJs": true, "noEmit": true, "strict": false, "noImplicitAny": true, "target": "es2023", "module": "esnext", "moduleResolution": "bundler", "lib": ["es2023", "dom", "dom.iterable"], "types": [] },
+  "include": ["site/js/**/*.mjs", "site/js/types.d.ts"]
+}
