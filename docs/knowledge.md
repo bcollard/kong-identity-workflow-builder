@@ -252,6 +252,10 @@ kongctl docs, Konnect AI Gateway OpenAPI):
   First-call enrollment); Token Vault then refreshes the token before expiry (provider `refresh_buffer_seconds`, with
   locking; a failed refresh keeps releasing a still-valid token). Source: developer.konghq.com/kong-identity/token-vault/
   (which says Token Vault redeems the code; the 2.3.3 and 2.4 source and the lab show the gateway does).
+- Enrollment protection and apps or agents (`lab-verified` 2027-01-02, 2.4.2, Keycloak client credentials): the person who signs in must be the
+  caller the link was issued to, so the app owner gets "Enrollment failed" and the agent can never enroll. Without the datastore on the
+  auth strategy the enrollment completes, but anyone who opens the link can authorize their own account (docs: "anyone who opens the
+  link can complete enrollment"). The link isn't single-use: two people completed the same one, and the agent used the second person's account in 2 of 3 runs, the first's in the other. The builder turns protection on for employees only.
 - First-call enrollment (`lab-verified` 2026-11-25 on Konnect with 2.3.2 and 2.4.0 data planes, Keycloak as IdP and as the
   upstream OAuth service through `custom-oauth`, scripted MCP client and browser; source `kong/llm/token_vault/enrollment.lua`,
   `kong/plugins/ai-mcp-proxy/vault_mcp.lua`):

@@ -382,8 +382,8 @@ const STEPS = [
    const why=!aigwAtLeast(s,3)?"Token Vault needs AI Gateway 2.3 or later.":s.deploy!=="konnect"?"Token Vault is Konnect only.":(s.cred==="apikey"&&s.record!=="principals")?"Token Vault exchanges an IdP token or a Kong Identity API key. Consumer keys can't be exchanged: pick principals.":null;
    return [
    {v:"none",label:"No upstream credential",s:"The gateway forwards the call as is. The MCP server is open to the gateway or handles its own auth."},
-   {v:"vault-user",label:"Token Vault · each caller's own account",s:"Per-user OAuth: each caller enrolls once on the service's consent screen, then the gateway uses their own token. The service sees who is calling.",tag:"rec",tagText:"Recommended",disabled:why,
-     why:s.caller!=="employees"?"Someone completes the OAuth consent once for each app or agent.":null},
+   {v:"vault-user",label:"Token Vault · each caller's own account",s:"Per-user OAuth: each caller enrolls once on the service's consent screen, then the gateway uses their own token. The service sees who is calling.",tag:s.caller==="employees"?"rec":null,tagText:"Recommended",disabled:why,
+     why:s.caller!=="employees"?"Someone completes the OAuth consent once for each app or agent, with no check on who opens the link.":null},
    {v:"vault-shared",label:"Token Vault · one shared account",s:"An admin enrolls one OAuth account or stores one API key. Every authorized caller uses it.",disabled:why}];
  }},
  {id:"provider",title:"Upstream service",ask:"Which service does the MCP server call?",visible:s=>isAI(s)&&s.target==="mcp"&&vaultOn(s),help:s=>"Each service is a Token Vault provider built from a template. One provider per MCP server.",options:s=>Object.entries(VAULT).map(([k,v])=>({v:k,label:v.label,
@@ -538,7 +538,8 @@ function derive(s){
   if(vp && s.target==="mcp"){ tgt.name=`${vp.slug}-tools`; tgt.sub=`mcp-sub-${vp.slug}`; }
   // Token Vault: provider named after the service; the caller's token (or Kong Identity API key) is the subject token
   const vault = vp ? {mode:s.upstream==="vault-user"?"user":"shared", prov:s.provider, tpl:vp.tpl, auth:vp.auth, label:vp.label,
-    name:`${vp.slug}${vp.auth==="static"?"-key":""}`, subject:s.cred==="apikey"?"api_key":"access_token"} : null;
+    /* enrollment protection needs the person signing in to be the caller: employees only, an app or agent can't sign in */
+    protect:s.upstream==="vault-user"&&s.caller==="employees"&&s.cred==="oidc", name:`${vp.slug}${vp.auth==="static"?"-key":""}`, subject:s.cred==="apikey"?"api_key":"access_token"} : null;
   const credClaim = cl||pr ? (idp?(s.caller==="employees"?idp.user:idp.app):null) : null;
   const groups=[], meta={}, warns=[], notes=[];
   const memb = pr?"principal metadata consumer_groups":cl?`${idp?idp.groups:"groups"} claim`:"Consumer membership";
@@ -590,12 +591,13 @@ function derive(s){
     if(vault.mode==="user") notes.push(aigw24(s)
       ? "A caller who hasn't enrolled sees only the virtual token_vault_authenticate and token_vault_check_authentication_status tools. token_vault_authenticate returns the enrollment URL (valid 10 minutes): as an MCP URL elicitation (-32042) when the client declared URL mode at initialize (AI Gateway 2.4), otherwise in the tool result text. After enrollment the gated session ends (404) and the client re-initializes to get the real tools."
       : "A caller who hasn't enrolled sees only the virtual token_vault_authenticate and token_vault_check_authentication_status tools; token_vault_authenticate returns the enrollment URL (valid 10 minutes) in its result text. After enrollment the gated session ends (404) and the client re-initializes to get the real tools.");
-    if(vault.mode==="user"&&vault.auth!=="static") notes.push(`The enrollment runs through the gateway's /_vault routes: register https://<gateway>/_vault/callback as the redirect URI of ${vault.auth==="dcr"?"the client Token Vault registers (DCR does it)":`your ${vault.label} OAuth app`}${s.cred!=="apikey"?`, and https://<gateway>/_vault/callback/initiate on the public ${d0issuer(s)?IDP[s.idp].label:"IdP"} client in the strategy's client_id (the enrollment sign-in)`:""}.`);
+    if(vault.mode==="user"&&vault.auth!=="static") notes.push(`The enrollment runs through the gateway's /_vault routes: register https://<gateway>/_vault/callback as the redirect URI of ${vault.auth==="dcr"?"the client Token Vault registers (DCR does it)":`your ${vault.label} OAuth app`}${vault.protect?`, and https://<gateway>/_vault/callback/initiate on the public ${d0issuer(s)?IDP[s.idp].label:"IdP"} client in the strategy's client_id (the enrollment sign-in)`:""}.`);
     if(vault.auth!=="static") notes.push(`The RFC 8693 exchange runs between the AI Gateway and Token Vault only. ${vault.label} never receives your IdP token: ${vault.mode==="user"?"each caller":"an admin"} authorizes ${vault.auth==="dcr"?"the client Token Vault registered (DCR)":"your OAuth app"} once on ${vault.label}'s consent screen; the gateway's /_vault/callback redeems the authorization code, encrypts the token with the vault key and stores it in Token Vault, which then refreshes the token before it expires (provider refresh_buffer_seconds).`);
     if(vault.subject==="access_token") warns.push(`Token Vault only accepts tokens from a trusted IdP on the directory with vault_access_enabled: true. Its issuer_url must match the token's iss exactly (${d0issuer(s)}).`);
     warns.push("Keep the vault private key on the data planes only (vault reference in the token-vault datastore). Konnect keeps the public key and can't decrypt stored credentials. Generated config never contains the key.");
-    if(vault.mode==="user" && s.cred!=="apikey") notes.push("Enrollment protection (token_vault on the openid-connect auth strategy) makes callers sign in before they authorize an upstream account, so an enrollment link can't store someone else's credential.");
-    if(vault.mode==="user" && s.cred==="apikey") warns.push("Enrollment protection needs an openid-connect auth strategy: with API keys, anyone holding an enrollment link can complete it.");
+    if(vault.protect) notes.push("Enrollment protection (token_vault on the openid-connect auth strategy) makes callers sign in before they authorize an upstream account, so an enrollment link can't store someone else's credential.");
+    if(vault.mode==="user" && s.caller!=="employees") warns.push(`Anyone who opens the enrollment link can complete it, and ${who.name} then uses the account that person authorized. Enrollment protection can't help: it only accepts the caller itself, and an ${s.caller==="agents"?"agent":"app"} can't sign in. Send the link to one owner over a private channel (it lasts 10 minutes), or use one shared account that an admin enrolls.`);
+    else if(vault.mode==="user" && s.cred==="apikey") warns.push("Enrollment protection needs an openid-connect auth strategy: with API keys, anyone holding an enrollment link can complete it.");
   }
   if(ai && s.target==="mcp" && s.access==="meta") notes.push("On a passthrough-listener MCP server, a server-level allow_when gates the tools, not the MCP connection itself.");
   if(ai && claimCel(s)){
@@ -822,7 +824,7 @@ const hasEnrollView = d=>!!(d.vault&&d.vault.mode==="user");
 function buildSeqEnroll(s,d){
   if(!hasEnrollView(d)) return null;
   const v=d.vault, who=d.who, human=s.caller==="employees";
-  const signIn = s.cred!=="apikey";   // enrollment protection: the strategy's openid-connect login on /_vault/callback/initiate
+  const signIn = v.protect;   // enrollment protection: the strategy's openid-connect login on /_vault/callback/initiate
   const elicit = aigw24(s);
   const lanes=[L("c",who.label,who.name,"actor"),L("gw","ai-mcp-proxy","MCP route","plugin"),L("vh","/_vault","callback handler","plugin"),
     L("tv","Token Vault","Kong Identity","store"),L("br","Browser",human?who.name:"app owner","actor")];
@@ -836,7 +838,7 @@ function buildSeqEnroll(s,d){
   st.push({f:"gw",t:"c",l:"2 virtual Token Vault tools",h:"Gated session",p:"Until the caller enrolls, tools/list returns only token_vault_authenticate and token_vault_check_authentication_status."});
   st.push({f:"c",t:"gw",l:"tools/call token_vault_authenticate",h:"The client starts the authorization",p:"An agent calls it on its own: the tool description tells it to."});
   st.push(elicit
-    ? {f:"gw",t:"c",l:"-32042 URL elicitation (enrollment URL)",h:"The client asks the user to open the link",p:"AI Gateway 2.4 answers with a URL elicitation when the client declared URL mode at initialize; other clients get the URL in the tool result text. The URL points to the gateway's /_vault/callback/initiate and is valid 10 minutes."}
+    ? {f:"gw",t:"c",l:"open this URL to enroll (MCP error -32042)",h:"The client asks the user to open the link",p:"-32042 is the MCP error code for \"URL elicitation required\" (spec 2025-11-25): the call can't finish until someone opens the URL. AI Gateway 2.4 sends it when the client declared URL mode at initialize; other clients get the URL in the tool result text. The URL points to the gateway's /_vault/callback/initiate and is valid 10 minutes."}
     : {f:"gw",t:"c",l:"enrollment URL (tool result text)",h:"The client shows the link",p:"The URL points to the gateway's /_vault/callback/initiate and is valid 10 minutes."});
   st.push({f:"c",t:"br",l:"open the enrollment URL",h:human?`${who.name} opens the link`:"The app owner opens the link",
     p:human?"In the browser.":"An app or agent can't consent itself: a person enrolls the account it will use, once per app or agent."});
@@ -980,8 +982,8 @@ function genDeclarative(s,d){
       issuer: ${iss}/.well-known/openid-configuration
       auth_methods: [bearer]
       audience_required: [${audOf(s)}]
-${d.cl||d.pr?`      credential_claim: [${d.credClaim}]\n`:""}${d.cl&&d.groups.length?`      consumer_groups_claim: [${d.idp.groups}]\n      consumer_groups_optional: ${s.access!=="subcg"}\n`:""}${d.co?`      consumer_claims: [[${d.credClaim||"sub"}]]\n      consumer_by: [custom_id]\n`:""}${d.pr?`      principals: { enabled: true, directory: default, match_consumer_groups: true, error_on_miss: true${prExtraYaml(d)} }\n`:""}${d.vault&&d.vault.mode==="user"?`      client_id: [kong-vault-enrollment]   # public client: redirect URI https://<gateway>/_vault/callback/initiate (enrollment sign-in)\n`:""}      cache_tokens_salt: change-me
-      ssl_verify: true${d.vault&&d.vault.mode==="user"?`
+${d.cl||d.pr?`      credential_claim: [${d.credClaim}]\n`:""}${d.cl&&d.groups.length?`      consumer_groups_claim: [${d.idp.groups}]\n      consumer_groups_optional: ${s.access!=="subcg"}\n`:""}${d.co?`      consumer_claims: [[${d.credClaim||"sub"}]]\n      consumer_by: [custom_id]\n`:""}${d.pr?`      principals: { enabled: true, directory: default, match_consumer_groups: true, error_on_miss: true${prExtraYaml(d)} }\n`:""}${d.vault&&d.vault.protect?`      client_id: [kong-vault-enrollment]   # public client: redirect URI https://<gateway>/_vault/callback/initiate (enrollment sign-in)\n`:""}      cache_tokens_salt: change-me
+      ssl_verify: true${d.vault&&d.vault.protect?`
     token_vault: { enable_credential_manager: true }   # enrollment protection + self-service connectors page
     datastores: [{ name: token-vault }]`:""}`
       : `  - ref: ${s.caller}-keys
@@ -1788,7 +1790,7 @@ ${oc?`      issuer            = "${d.idp.issuer}/.well-known/openid-configuratio
       audience_required = [${audOf(s).startsWith('"')?audOf(s):`"${audOf(s)}"`}]
 ${d.cl||d.pr?`      credential_claim  = ["${d.credClaim}"]\n`:""}${d.cl&&d.groups.length?`      consumer_groups_claim = ["${d.idp.groups}"]\n`:""}      cache_tokens_salt = "change-me"\n      ssl_verify        = true`:bearerKeys(s)?`      key_names = ["apikey", "x-api-key", "authorization"]\n      header_auth_schemes = ["Bearer"]`:`      key_names = ["apikey"]`}
 ${d.pr?`      principals = { enabled = true, directory = "default", error_on_miss = true${oc?", match_consumer_groups = true":""}${prExtraTf(d)} }`:""}
-    }${oc&&d.vault&&d.vault.mode==="user"?`
+    }${oc&&d.vault&&d.vault.protect?`
     token_vault = { enable_credential_manager = true }   # enrollment protection
     datastores  = [{ name = konnect_ai_gateway_datastore.token_vault.token_vault.name }]`:""}
   }
