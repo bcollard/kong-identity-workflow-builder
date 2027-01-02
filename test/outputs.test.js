@@ -94,6 +94,28 @@ test("kongctl AI Gateway files match the kongctl schema", { skip: !KONNECT && "K
   report("kongctl schema");
 });
 
+// Files the kongctl identity script writes, parsed (kongctl tags become marker objects) and checked against `kongctl explain`.
+const heredocs = t => [...t.matchAll(/cat > (\S+) <<'EOF'\n([\s\S]*?)\nEOF/g)].map(m => [m[1], m[2]]);
+const untag = t => t.replace(/!secret \{ source: !env \w+ \}/g, "secret").replace(/!(ref|env|file) ([^\s,}\]]+)/g, '"$1:$2"');
+const KID = JSON.parse(fs.readFileSync(path.join(FIX, "kongctl-identity.schema.json"), "utf8"));
+// Nested items get their parent implicitly, like ai_gateway above: don't require the back-reference.
+(function relax(n) { if (n && typeof n === "object") { if (Array.isArray(n.required)) n.required = n.required.filter(k => !["principal", "directory", "auth_server", "group"].includes(k)); Object.values(n).forEach(relax); } })(KID);
+const kidSchemas = Object.fromEntries(Object.entries(KID).map(([k, v]) => [k, ajv.compile(v)]));
+
+test("kongctl identity files match the kongctl schemas, and every !ref points to a declared object", () => {
+  for (const s of CLASSES) {
+    const r = render(X, s); if (!r.tabs.includes("kid")) continue;
+    for (const [name, text] of heredocs(r.cfg.kid.text)) {
+      let doc; try { doc = yaml.load(untag(text)); } catch (e) { fail(s, `${name}: ${e.message.split("\n")[0]}`); continue; }
+      for (const [k, list] of [["auth_servers", doc.identity?.auth_servers], ["directories", doc.identity?.directories], ["acls", doc.policies?.acls]])
+        for (const it of list || []) if (!kidSchemas[k](it._external ? { name: "external", ...it } : it)) for (const e of kidSchemas[k].errors.slice(0, 2)) fail(s, `${name} ${k}${e.instancePath} ${e.message} ${JSON.stringify(e.params)}`);
+      const refs = new Set([...text.matchAll(/\bref: ([\w-]+)/g)].map(m => m[1]));
+      for (const m of text.matchAll(/!ref ([\w-]+)/g)) if (!refs.has(m[1])) fail(s, `${name}: !ref ${m[1]} isn't declared`);
+    }
+  }
+  report("kongctl identity");
+});
+
 test("plugins created through the Konnect API tab match the Kong plugin schemas", () => {
   for (const s of CLASSES.filter(c => c.product === "api")) {
     const text = render(X, s).cfg.api.text;

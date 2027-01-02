@@ -29,6 +29,8 @@ Fixtures (`fixtures/`):
 - `schemas/aigw-<version>`: AI Gateway 2.x paths are checked against the snapshot of the version they pick (2.2, 2.3 or 2.4).
   `aigw-2.4` comes from `kong/kong-ai-gateway:2.4.2`.
   Fields that need 2.3+ on entities (Token Vault, MCP `allow_when`, `min_runtime_version`) are checked against the kongctl schema.
+- `kongctl-identity.schema.json`: `kongctl explain` of `identity.auth_servers`, `identity.directories` and `policies.acls`. The files the
+  kongctl identity script writes are checked against it.
 - `terraform-resources.txt`: resource names from the `kong/konnect` and `kong/konnect-beta` provider docs.
 
 - `aigw-entity-model.fields.json`: YAML keys of the `deck ai sync` entity model, reflected from `ai-deck-converter`

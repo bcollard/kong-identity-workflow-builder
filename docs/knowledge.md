@@ -90,7 +90,17 @@ The wizard's "identity record" step decides where Kong finds the caller and its 
   - kongctl `identity.directories[].trusted_idps[].jit`, Terraform `konnect_identity_trusted_idp.jit`;
   - client credentials tokens work too (docs: AI Cost Management OIDC attribution how-to). The Konnect UI says JIT "creates a user
     principal", and the docs say admins create agent identities by hand, so the builder recommends the pipeline for apps and
-    agents. It maps only the groups claim for them: no name, email or department in such a token. Not lab-verified;
+    agents. It maps the client claim (display name) and the groups claim for them: no name, email or department in such a token.
+    `lab-verified` 2027-01-02 on 2.4.2 (Keycloak client credentials): principal `kind: user`, `provisioned_by: trusted_idp`, added to a
+    Kong Identity group created ahead with the same name;
+  - Entra ID v2.0 client credentials token (`lab-verified` 2027-01-02, 2.4.2): claims `aud azp oid roles sub tid ver` and no name or email;
+    `oid` = `sub` = the service principal's object ID; `azp` is the client ID (a GUID, so the JIT display name is one); `aud` is the API
+    app registration's client ID, never the Application ID URI, hence `audience_required: ["<api app client_id>"]`. App roles assigned
+    to the calling app arrive in `roles` and drive the JIT group;
+  - Konnect refuses `azp`, `appid`, `client_id`, `aud`, `iss`, `tid`, `jti`, `nonce`, `at_hash` and `c_hash` as
+    `jit.mapping.identifier` (400, "must identify a single principal"; `lab-verified` for `azp`). Apps and agents therefore key on
+    `sub` (`oid` for Entra ID); AD FS client tokens have no accepted claim, so the builder doesn't offer JIT there;
+  - one trusted IdP per issuer in a directory, so one identifier for all callers of that issuer;
   - the builder offers it as the "Principal provisioning" step (tokens from an external IdP, principals, AI Gateway 2.3+ or Kong
     Gateway 3.17 on Konnect). For employees: "Created on first call" (default; IDs from before v1.12.0 open with it) or "Provisioned ahead by your
     pipeline" (a principal per employee, no trusted IdP). With JIT it uses `jit.claims` = name, email,
@@ -286,18 +296,25 @@ kongctl docs, Konnect AI Gateway OpenAPI):
 ## Agents acting for a user (actors)
 
 AI Gateway 2.4 and Kong Gateway 3.17, `openid-connect` `principals.actors` (docs: AI Gateway OpenID Connect, "Restrict a destructive
-MCP tool to approved agents"). Not lab-verified.
+MCP tool to approved agents"). `lab-verified` 2027-01-02 on 2.4.2 with Keycloak, MCP server, `allow_when`: approved agent 200, known but
+not approved 403, no `act` claim 403, unsubscribed employee 403. The `act` claim came from a hardcoded mapper, not a token exchange.
 
 - The subject is resolved as usual; `sources` adds lookups: `claim` (e.g. `azp`), `act_chain` (RFC 8693 `act.sub`) or `client_id`. The
   builder doesn't offer `client_id`: it is the strategy's own client, the same for every request.
 - The actor's `oidc` identity uses the source name as claim name: `azp`, `cid` (Okta), `appid` (AD FS) or `act.sub`.
-- An unknown actor gets 401 (`error_on_miss`); a token without the claim has no actor and passes, so the rule must require one.
+- An unknown actor gets 401 (`error_on_miss`) when principals are created ahead. With JIT on for the issuer, the actor lookup creates a
+  principal for it too (`kind: user`, no metadata), so only an ACL that checks the agent stops it (403) (`lab-verified`). A token without the claim has no actor and passes, so the rule must require one.
 - CEL `actors` is null without an actor. Match on metadata, not on position: the docs warn that `actors[0]` can change.
 - Actors never map to Consumers or Consumer Groups. Only the `allow_when` options check the agent in the generated config.
 
 ## Access rules (Access Policy Engine)
 
-AI Gateway 2.4 on Konnect (docs: Access Policy Engine). Not lab-verified.
+AI Gateway 2.4 on Konnect (docs: Access Policy Engine). `lab-verified` 2027-01-02 on 2.4.2, MCP server, rule on a group: member 200,
+principal outside the group 403 (`{"message":"Forbidden"}`), with JIT members and with members added through the API.
+- JIT with access rules, intermittent 403 (`lab-verified` 2027-01-02, 2.4.2): 6 of 18 fresh Keycloak callers and 1 of 2 Entra ID runs got 403
+  ("default deny") on the call that created their principal, although Konnect showed them in the allowed group. The refusal stays while
+  the principal is cached: with `ttl_secs: 300` a refused caller got 200 after 256 s. Cause not identified. Principals created ahead
+  weren't affected in the runs made (2).
 
 - Rules (`/v1/policies/acls`, Terraform `konnect_identity_acl`, kongctl `policies.acls`) belong to the organization; each gateway opts in
   with `settings.access_policy_engine.enabled`. They cover models and MCP servers, not A2A agents.
@@ -351,6 +368,14 @@ keys, and drops `identifier` from the LLM policy. Sources: the `changelog/unrele
 ## Tooling versions
 
 - kongctl 1.33.0 (2026-12-17) knows AI Gateway 2.4, gateway `settings` and `policies.acls`; `models` is still exported empty.
+- kongctl 1.33.0 covers every Kong Identity object the builder generates: auth servers (scopes, claims, clients), directories, principals
+  (identities, generated and imported API keys), groups and memberships, trusted IdPs with JIT, vault keys, providers and static shared
+  credentials, access rules. Terraform isn't needed to fill gaps. Not covered: basic-auth passwords, imported group keys, `kind` under its
+  new name (it uses `type`), OAuth enrollment of a shared account, and Catalog agents (`/v1/agents`, not in Terraform either).
+- The "kongctl · identity" tab writes and applies these files in order (`lab-verified` 2027-01-02 with kongctl 1.33.0: access rules with a
+  Token Vault enrollment, access rules with a principal created ahead, both with traffic; Kong Identity client with a shared vault account and
+  API keys, apply only). Trusted IdPs and vault objects need a directory kongctl manages (`kongctl adopt identity directory`) with the
+  vault already enabled, hence `directory.yaml` first. Otherwise the directory stays `_external`. `--secret-output-dir` saves generated keys.
 - decK 1.69+ syncs plugin `expressions` (plans read from principal metadata are in the decK file since then); 1.71+ converts AI Gateway
   2.4; 1.72 supports Kong Gateway 3.17 and vendors `ai-deck-converter` v0.50.4, the version the tests pin.
 - Terraform `kong/konnect` 3.32.0 adds `kind`, `konnect_identity_acl` and `konnect_ai_gateway_settings`; 3.33.0 adds Kong Gateway 3.17.

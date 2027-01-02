@@ -317,10 +317,13 @@ test("apps and agents: principals ahead by default, JIT on request without the e
   assert.match(X.genApi(X.S, X.derive(X.S)).text, /"kind":"agent"/); assert.match(X.genTf(X.S, X.derive(X.S)).text, /kind\s+= "agent"/);
   reset({ ...base, provision: "jit" });
   const d = X.derive(X.S), api = X.genApi(X.S, d).text;
-  assert.equal(JSON.stringify(d.jit), JSON.stringify({ emp: false, mapping: { identifier: "azp", groups: "roles", metadata: { consumer_groups: "roles" } }, claims: ["roles"] }));
+  assert.equal(JSON.stringify(d.jit), JSON.stringify({ emp: false, mapping: { identifier: "oid", display_name: "azp", groups: "roles", metadata: { consumer_groups: "roles" } }, claims: ["azp", "roles"] }));
   assert.ok(!("bu" in d.meta), "no business unit in a client credentials token");
   assert.doesNotMatch(api, /\$P'|v1\/agents/, "no principal to link before the first call");
   assert.ok(d.warns.some(w => /as users/.test(w)));
+  // Konnect rejects these claims as jit.mapping.identifier (lab, 2027-01-02)
+  for (const idp of ["okta", "entra", "keycloak"]) { reset({ ...base, idp, provision: "jit" }); const j = X.derive(X.S); assert.doesNotMatch(String(j.jit.mapping.identifier), /^(azp|appid|client_id|aud|iss|tid)$/); assert.equal(j.princClaim || "sub", j.jit.mapping.identifier || "sub"); }
+  reset({ ...base, idp: "adfs" }); assert.ok(!visible("provision"), "AD FS client tokens have no claim Konnect accepts");
   reset({ ...base, idp: "ki" }); assert.ok(!visible("provision"), "Kong Identity clients are linked, not provisioned");
 });
 
@@ -348,7 +351,9 @@ test("agents acting for an employee: second principal, checked only by allow_whe
   assert.ok(X.buildSeq(X.S, d).steps.some(s => /actor support-agent/.test(s.l)));
   assert.ok(!d.warns.some(w => /doesn't check the agent/.test(w)));
   reset({ ...base, access: "subcg", actor: "client" });
-  d = X.derive(X.S); assert.ok(d.warns.some(w => /doesn't check the agent/.test(w)));
+  d = X.derive(X.S); assert.ok(d.warns.some(w => /doesn't check the agent: any agent, even one never registered/.test(w)), "JIT creates principals for unknown agents too (lab)");
+  reset({ ...base, access: "subcg", actor: "client", provision: "pipeline" }); assert.ok(X.derive(X.S).warns.some(w => /any agent the directory knows/.test(w)));
+  reset({ ...base, access: "subcg", actor: "client" });
   // "none" is what earlier IDs mean
   assert.equal(X.scenarioPayload({ ...X.S, actor: "none" }), X.scenarioPayload({ ...X.S, actor: null }));
   assert.equal(X.parseScenarioId(X.scenarioId({ ...X.S, actor: null }, "1.12.0")).state.actor, "none");
@@ -370,6 +375,7 @@ test("access rules: AI Gateway 2.4 models and MCP servers with principals; allow
     assert.match(X.applyPlan(X.S, d, cfg, X.outputTabs(X.S, cfg))[0].note, /without an allow rule get 403/);
   }
   reset({ ...base, access: "rules", provision: "jit" });
+  assert.ok(X.derive(X.S).warns.some(w => /First calls can be refused/.test(w)));
   assert.doesNotMatch(X.genApi(X.S, X.derive(X.S)).text, /\/membership/, "JIT fills the group from the claim");
 });
 
@@ -380,4 +386,39 @@ test("business unit on Kong Gateway 3.17: a custom dimension replaces the report
   const d = X.derive(X.S); assert.equal(d.groups.length, 0);
   assert.match(X.genDeclarative(X.S, d).text, /name: business_unit, value: principal\.metadata\.bu/);
   reset({ ...base, version: "3.17", record: "consumers" }); assert.equal(X.derive(X.S).groups.length, 1, "Consumers carry no business unit");
+});
+
+test("the directory's vault is enabled once, before the trusted IdP (Konnect answers 403 otherwise)", konnectOnly, () => {
+  const base = { product: "ai", deploy: "konnect", version: "2.4", caller: "employees", target: "mcp", cred: "oidc", idp: "keycloak", record: "principals", access: "rules", plans: ["none"], actor: "none" };
+  for (const st of [{ provision: "jit", upstream: "none" }, { provision: "jit", upstream: "vault-user", provider: "custom-oauth" }, { provision: "pipeline", upstream: "vault-user", provider: "custom-oauth" }]) {
+    reset({ ...base, ...st }); const t = X.genApi(X.S, X.derive(X.S)).text;
+    assert.equal(t.split('{"vault_enabled":true}').length, 2, JSON.stringify(st));
+    assert.ok(t.indexOf('{"vault_enabled":true}') < t.indexOf("/trusted-idps"), JSON.stringify(st));
+  }
+});
+
+test("kongctl identity script: directory first, allow rule before the engine, API only for what kongctl lacks", konnectOnly, () => {
+  const base = { product: "ai", deploy: "konnect", version: "2.4", caller: "agents", target: "mcp", cred: "cc", idp: "entra", record: "principals", access: "rules", provision: "jit", upstream: "none", plans: ["none"] };
+  const kid = st => { reset({ ...base, ...st }); return X.genKongctlIdentity(X.S, X.derive(X.S)).text; };
+  let t = kid({});
+  assert.ok(t.indexOf("kongctl adopt identity directory") < t.indexOf("apply -f directory.yaml") && t.indexOf("apply -f directory.yaml") < t.indexOf("apply -f identity.yaml"));
+  assert.match(t, /policies:\n  acls:/); assert.doesNotMatch(t, /curl/);
+  t = kid({ provision: "pipeline", access: "meta" });
+  assert.match(t, /_external/, "the directory isn't adopted when only principals are added"); assert.doesNotMatch(t, /adopt/);
+  assert.match(t, /v1\/agents/, "Catalog agents have no kongctl resource");
+  t = kid({ idp: "ki", provision: null, access: "meta", upstream: "vault-shared", provider: "github" });
+  assert.ok(t.indexOf("apply -f auth-server.yaml --secret-output-dir") < t.indexOf("export KI_ISSUER") && t.indexOf("export KI_ISSUER") < t.indexOf("apply -f identity.yaml"));
+  assert.match(t, /enrollment_url/);
+  t = kid({ cred: "apikey", idp: null, provision: null, access: "meta" }); assert.match(t, /--secret-output-dir/);
+  reset({ ...base }); const d = X.derive(X.S), cfg = { decl: X.genDeclarative(X.S, d), kid: X.genKongctlIdentity(X.S, d), api: X.genApi(X.S, d), tf: X.genTf(X.S, d) };
+  assert.equal([...X.outputTabs(X.S, cfg)].join(), "decl,kid,api,tf");
+  assert.equal(X.applyPlan(X.S, d, cfg, X.outputTabs(X.S, cfg))[0].items[0].role, "recommended");
+});
+
+test("Entra ID: the audience is the API's client ID (aud in v2.0 tokens), kong-gateway elsewhere", () => {
+  for (const product of ["api", "ai", "ai1"]) for (const idp of ["entra", "okta"]) {
+    reset({ product, deploy: "self", version: product === "ai" ? "2.4" : "3.17", caller: "apps", target: product === "api" ? null : "models", cred: "cc", idp, record: "claims", access: "none", plans: ["none"] });
+    const d = X.derive(X.S); assert.match(X.genDeclarative(X.S, d).text, idp === "entra" ? /audience_required: \["<api app client_id>"\]/ : /audience_required: \[kong-gateway\]/, `${product} ${idp}`);
+    assert.match(X.genTf(X.S, d).text, idp === "entra" ? /= \["<api app client_id>"\]/ : /= \["kong-gateway"\]/);
+  }
 });
