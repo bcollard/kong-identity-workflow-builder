@@ -1,0 +1,200 @@
+{
+  "id": "v1.13.0-1215332323010026N",
+  "payload": "1215332323010026",
+  "date": "2027-01-02T12:21:24Z",
+  "builder": "v1.13.0",
+  "environment": "Konnect AI Gateway created for the run, AI Gateway 2.4.2 data plane in Docker; Keycloak as the IdP; mock MCP server",
+  "raw_generated_file": "accepted",
+  "hashes": {
+    "decl": "0af5f1828feb0e",
+    "api": "0f94f1fc199636"
+  },
+  "passed": 18,
+  "failed": 0,
+  "changes": [
+    {
+      "kind": "env",
+      "what": "ai_gateway name acme-aigw → e2e-1215332323010026n"
+    },
+    {
+      "kind": "env",
+      "what": "hybrid data plane certificate and proxy URL added"
+    },
+    {
+      "kind": "substitution",
+      "what": "auth_strategies(agents-auth).issuer https://keycloak.example.com/realms/acme/.well-known/openid-configuration → lab Keycloak realm"
+    },
+    {
+      "kind": "substitution",
+      "what": "mcp_server internal-tools url https://mcp.internal.example/mcp → lab mock MCP server"
+    },
+    {
+      "kind": "env",
+      "what": "mcp_server internal-tools token_vault.provider internal → e2e-1215332323010026n (unique provider for the run)"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: issuer → lab Keycloak realm"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: <client_id> → lab client"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: agent name made unique"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: vault key name made unique"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: provider name made unique"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: OAuth app → lab client"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: OAuth app secret → lab client"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: authorization endpoint → lab Keycloak"
+    },
+    {
+      "kind": "substitution",
+      "what": "API script: token endpoint → lab Keycloak"
+    }
+  ],
+  "checks": [
+    {
+      "step": "api",
+      "check": "generated Konnect API script runs without an API error",
+      "expected": "none",
+      "actual": "none",
+      "pass": true
+    },
+    {
+      "step": "auth",
+      "check": "no token → 401",
+      "expected": "401",
+      "actual": "401",
+      "pass": true
+    },
+    {
+      "step": "1",
+      "check": "initialize through the gateway (the agent's token)",
+      "expected": "200",
+      "actual": "200",
+      "pass": true
+    },
+    {
+      "step": "1-4",
+      "check": "not enrolled: tools/list shows only the two virtual Token Vault tools",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "5",
+      "check": "authenticate hands out the enrollment URL (URL elicitation -32042)",
+      "expected": "elicitation",
+      "actual": "elicitation",
+      "pass": true
+    },
+    {
+      "step": "5",
+      "check": "enrollment URL points at the gateway's /_vault/callback/initiate",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "6-7",
+      "check": "the browser goes through the gateway's /_vault/callback/initiate",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "10",
+      "check": "then to the service's consent screen",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "11",
+      "check": "the service redirects back to the gateway's /_vault/callback with a code",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "12",
+      "check": "the gateway shows the enrollment as complete",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "13",
+      "check": "the SSE stream delivers notifications/elicitation/complete",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "13",
+      "check": "retry: the authenticate tool says the caller is already authorized",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "13",
+      "check": "the real tools replace the virtual ones (after the 404, re-initialized)",
+      "expected": "whoami",
+      "actual": "whoami",
+      "pass": true
+    },
+    {
+      "step": "steady",
+      "check": "the MCP server receives the agent's stored credential (issued to the upstream client)",
+      "expected": "e2e24-upstream",
+      "actual": "e2e24-upstream",
+      "pass": true
+    },
+    {
+      "step": "steady",
+      "check": "never the caller's gateway token",
+      "expected": "True",
+      "actual": "True",
+      "pass": true
+    },
+    {
+      "step": "steady",
+      "check": "a new session for the agent goes straight to the real tools",
+      "expected": "whoami",
+      "actual": "whoami",
+      "pass": true
+    },
+    {
+      "step": "enroll",
+      "check": "someone else can complete the agent's link (no enrollment protection)",
+      "expected": "Authorization complete",
+      "actual": "Authorization complete",
+      "pass": true
+    },
+    {
+      "step": "steady",
+      "check": "the agent uses the account of one of the two people who completed the link",
+      "expected": "yes",
+      "actual": "yes",
+      "pass": true
+    }
+  ]
+}

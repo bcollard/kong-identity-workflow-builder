@@ -242,7 +242,7 @@ test("Token Vault first-call view: only for per-user enrollment; lanes and steps
     assert.ok(ids.includes("idp"), "employees with OIDC sign in before they enroll (enrollment protection)");
     const labels = v.steps.map(s => s.l).join(" ");
     assert.match(labels, /token_vault_authenticate/);
-    assert.match(labels, version === "2.4" ? /-32042 URL elicitation.*elicitation\/complete/ : /tool result text.*check_authentication_status/);
+    assert.match(labels, version === "2.4" ? /open this URL to enroll \(MCP error -32042\).*elicitation\/complete/ : /tool result text.*check_authentication_status/);
     assert.match(labels, /GET \/_vault\/callback\/initiate.*GET \/_vault\/callback \(code, state\)/, "the browser flow goes through the gateway's /_vault routes");
     assert.ok(!v.steps.some(s => s.f === "svc" && s.t === "tv"), "the service calls back the gateway, not Token Vault");
     assert.ok(v.steps.length <= 15, "the view stays short");
@@ -255,6 +255,12 @@ test("Token Vault first-call view: only for per-user enrollment; lanes and steps
   assert.ok(X.derive(X.S).notes.some(n => /_vault\/callback/.test(n) && /_vault\/callback\/initiate/.test(n)), "redirect URIs are spelled out");
   const app = view({ version: "2.4", caller: "apps", cred: "cc", idp: "ki", record: "principals" });
   assert.match(app.steps.find(s => s.t === "br").h, /app owner/, "a person enrolls for an app");
+  // the person signing in must be the caller (lab): no enrollment protection for apps and agents, and a warning instead
+  for (const caller of ["apps", "agents"]) {
+    const v = view({ version: "2.4", caller, cred: "cc", idp: "keycloak", record: "principals", provision: "pipeline" }), d = X.derive(X.S);
+    assert.ok(!v.lanes.some(l => l.id === "idp"), caller); assert.doesNotMatch(X.genDeclarative(X.S, d).text + X.genTf(X.S, d).text, /enable_credential_manager|kong-vault-enrollment/);
+    assert.ok(d.warns.some(w => /Anyone who opens the enrollment link/.test(w)), caller);
+  }
 });
 
 test("MCP servers with an ACL: the apply steps list the access tests", () => {
