@@ -18,7 +18,7 @@ function allPaths(X) {
     const vs = X.visibleSteps();
     if (i >= vs.length) { out.push(JSON.parse(JSON.stringify(S))); return; }
     const st = vs[i], opts = explorable(st, S).map(o => o.v);
-    const choices = st.multi ? [...(opts.includes("none") ? [["none"]] : []), ...subsets(opts.filter(v => v !== "none"))] : opts;
+    const choices = st.multi ? [...(opts.includes("none") ? [["none"]] : []), ...(st.optional ? [[]] : []), ...subsets(opts.filter(v => v !== "none"))] : opts;
     const saved = JSON.stringify(S);
     for (const c of choices) { Object.assign(S, JSON.parse(saved)); S[st.id] = c; walk(i + 1); }
     Object.assign(S, JSON.parse(saved));
@@ -28,7 +28,7 @@ function allPaths(X) {
 }
 
 /** One representative per runtime class: analytics choices collapsed, everything else kept. */
-const CORE = ["product", "deploy", "version", "caller", "target", "cred", "idp", "record", "access", "upstream", "provider", "provision"];
+const CORE = ["product", "deploy", "version", "caller", "target", "cred", "idp", "record", "access", "upstream", "provider", "provision", "actor"];
 function runtimeClasses(paths) {
   const m = new Map();
   for (const p of paths) {

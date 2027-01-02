@@ -28,8 +28,10 @@ dump() { # name image plugins...   (ONLY=<name> refreshes a single target)
   echo "$name: $(jq -r .version "schemas/$name/_version.json") · $(ls "schemas/$name" | grep -vc '^_') plugin schemas"
   docker rm -f "$c" >/dev/null
 }
+# 3.17 adds analytics-dimensions (custom Konnect dimensions)
+dump gw-3.17 kong/kong-gateway:3.17.0.0 $PLUGINS_GW analytics-dimensions
 dump gw-3.16 kong/kong-gateway:3.16.0.0 $PLUGINS_GW
 dump gw-3.15 kong/kong-gateway:3.15.0.6 $PLUGINS_GW
 dump aigw-2.2 kong/kong-ai-gateway:2.2.0 $PLUGINS_AIGW
 dump aigw-2.3 kong/kong-ai-gateway:2.3.0 $PLUGINS_AIGW
-dump aigw-2.4 kong/kong-ai-gateway-dev:aigw-master $PLUGINS_AIGW   # 2.4.0 not on Docker Hub yet: aigw-master is 2.4.0
+dump aigw-2.4 kong/kong-ai-gateway:2.4.2 $PLUGINS_AIGW ai-models-list   # added by the converter on 2.4

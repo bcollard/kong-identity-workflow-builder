@@ -1,10 +1,9 @@
 # Knowledge behind the builder
 
-Product facts the wizard relies on. Versions: Kong Gateway 3.15 / 3.16 (incl. AI plugins, "AI Gateway 1.x"), AI Gateway 2.2 / 2.3 / 2.4, Konnect (2026-11).
-Checked on 2026-11-05: Kong Gateway 3.17 is not released (3.16.0.1 is the latest); AI Gateway 2.3.0 shipped on 2026-11-04
-and is the Konnect default runtime. Checked on 2026-11-25: AI Gateway 2.4.0 is the version on kong-ee `aigw-master`; the
-builder treats it as released (no Docker Hub image yet, and the Konnect AI Gateway API still lists 2.3 as the latest public
-runtime). The version step picks 2.4, 2.3 or 2.2 for AI Gateway 2.x.
+Product facts the wizard relies on. Versions: Kong Gateway 3.15 / 3.16 / 3.17 (incl. AI plugins, "AI Gateway 1.x"), AI Gateway 2.2 / 2.3 / 2.4, Konnect.
+Checked on 2027-01-02: Kong Gateway 3.17.0.0 and AI Gateway 2.4.2 are the latest releases. AI Gateway 2.2 is the stable release
+(supported until 2027-03-30); 2.3 is a rolling release whose support ended on 2026-12-04; 2.4 is the current rolling release
+(docs `_data/products/ai-gateway.yml`, version support policy). The version step picks 2.4, 2.3 or 2.2 for AI Gateway 2.x.
 Each fact names its source: Kong docs (developer.konghq.com), the Kong Gateway source, the Konnect Terraform
 provider, or a lab run (`lab-verified`). Check the source before changing a rule in `site/index.html`.
 
@@ -43,7 +42,8 @@ The wizard's "identity record" step decides where Kong finds the caller and its 
   generated metadata should switch to UUIDs if names stop resolving (Kong source).
 - Identity types: `oidc {issuer, claim{name,value}}` for tokens from any IdP; `auth_server_client {auth_server_id, client_id}`
   for Kong Identity clients; `control_plane_consumer`; `custom`. No certificate (mTLS) identity type.
-- Principal `type` is `agent` (deployed AI agent), `user` (human) or unset; the builder sets `user` for employees.
+- Principal `kind` is `agent` (deployed AI agent), `user` (human) or `principal` (default), immutable after creation. `type` is the
+  deprecated name: the builder sends `kind` in the API and Terraform tabs (provider 3.32+); kongctl 1.33 still calls it `type`.
   Other principal fields: `active` (inactive principals are treated as nonexistent; portal principals can't be deactivated),
   read-only `groups` and `provisioned_by` (`konnect_user`, `developer_portal`, `trusted_idp`). Metadata: at most 50 keys,
   values are bool, string, int or arrays of strings/ints.
@@ -54,7 +54,12 @@ The wizard's "identity record" step decides where Kong finds the caller and its 
   (Keycloak `preferred_username`, Entra `preferred_username`/`azp`, AD FS `upn`/`appid`). No match → 401
   (`error_on_miss`, default true); `error_on_miss: false` continues without a principal. Without `principals.enabled`
   the caller is only a credential (the `credential_claim` value) (`openid-connect/handler.lua` `lookup_ki_principal`).
-- Automatic user provisioning (JIT, AI Gateway 2.3.0 changelog; `openid-connect` schema `min_ai_gateway_version = "2.3"`):
+- Claims and principal on one request (`openid-connect/handler.lua`, source-verified 2027-01-02): one plugin run (priority 1050)
+  verifies the token, looks up the principal (sending the `principals.jit` claims), resolves the actors, then attaches Consumer
+  Groups: `metadata.consumer_groups` overrides `consumer_groups_claim`, which is read only when the principal has none. `acl`
+  (950), `access-policy-engine` (940) and the AI rate limits (905) run after it, so CEL can read `principal.*` and
+  `access_token.claims.*` together (AI Gateway 2.4, Kong Gateway 3.17).
+- Automatic user provisioning (JIT, AI Gateway 2.3.0 and Kong Gateway 3.17 changelogs):
   - gateway: `principals.jit.claims` (named claims) or `principals.jit.all_claims` sends token claims with the lookup.
     By default only the lookup claim goes, so a JIT principal gets no metadata;
   - Konnect: the trusted IdP decides. `jit_provisioning_enabled` (default true; console "Automatic user provisioning")
@@ -83,8 +88,11 @@ The wizard's "identity record" step decides where Kong finds the caller and its 
     `allow_when` on `principal.groups.exists(g, g.id == "<uuid>")` allowed a member (200) and denied a principal outside
     it (403). Deleting a principal leaves the JIT-created groups in the directory;
   - kongctl `identity.directories[].trusted_idps[].jit`, Terraform `konnect_identity_trusted_idp.jit`;
-  - the builder offers it as the "Principal provisioning" step (employees, external IdP, principals, AI Gateway 2.3+ on
-    Konnect): "Created on first call" (default; IDs from before v1.12.0 open with it) or "Provisioned ahead by your
+  - client credentials tokens work too (docs: AI Cost Management OIDC attribution how-to). The Konnect UI says JIT "creates a user
+    principal", and the docs say admins create agent identities by hand, so the builder recommends the pipeline for apps and
+    agents. It maps only the groups claim for them: no name, email or department in such a token. Not lab-verified;
+  - the builder offers it as the "Principal provisioning" step (tokens from an external IdP, principals, AI Gateway 2.3+ or Kong
+    Gateway 3.17 on Konnect). For employees: "Created on first call" (default; IDs from before v1.12.0 open with it) or "Provisioned ahead by your
     pipeline" (a principal per employee, no trusted IdP). With JIT it uses `jit.claims` = name, email,
     department and the groups claim; mapping `bu ← department`, `consumer_groups`/`subscriptions ← groups claim`.
     `lab-verified` 2026-11-27 on Konnect (2.3.2 and 2.4.0 data planes, Keycloak employees, sub-CG ACL + LLM budget):
@@ -142,7 +150,7 @@ The wizard's "identity record" step decides where Kong finds the caller and its 
 | Gateway 3.16 rejects the whole config if `openid-connect` has `ssl_verify: false` | Always set `ssl_verify: true`; decK also requires `cache_tokens_salt` (`lab-verified`) |
 | Rate-limit `strategy: local` counts per data plane node; `cluster` needs a traditional, database-backed deployment (not hybrid, Konnect or DB-less) | Generated plans keep `local` and a note says to use `redis` with several nodes |
 | A vault reference must be the whole field value: `"Bearer {vault://…}"` reaches the provider as literal text (401, measured on AI Gateway 2.3.1) | Store `Bearer <key>` in the secret and reference it as the whole header value, on 1.x and 2.x |
-| `key-auth` reads the header value as is, with no `Bearer` prefix handling (AI Gateway source, `kong/plugins/key-auth/handler.lua`). AI Gateway 2.4 adds `header_auth_schemes` (`min_ai_gateway_version = "2.4"`): a value that starts with a listed scheme loses it, any other value is read as is. The Konnect key-auth strategy schema is closed and doesn't list the field yet; `deck ai sync` passes strategy `config` through | Claude Code sends `ANTHROPIC_API_KEY` as `x-api-key`: added to `key_names` when employees call models. On self-managed 2.4, `key_names` also lists `authorization` with `header_auth_schemes: [Bearer]` for Codex, Copilot and Cursor. Elsewhere those clients don't match `key-auth` |
+| `key-auth` reads the header value as is, with no `Bearer` prefix handling (AI Gateway source, `kong/plugins/key-auth/handler.lua`). AI Gateway 2.4 adds `header_auth_schemes` (`min_ai_gateway_version = "2.4"`): a value that starts with a listed scheme loses it, any other value is read as is. Konnect key-auth strategies accept it too (kongctl 1.33, Terraform 3.32) | Claude Code sends `ANTHROPIC_API_KEY` as `x-api-key`: added to `key_names` when employees call models. On 2.4, `key_names` also lists `authorization` with `header_auth_schemes: [Bearer]` for Codex, Copilot and Cursor. Elsewhere those clients don't match `key-auth` |
 | `acl` with `include_consumer_groups: true`: an anonymous Consumer without groups got 403; AI Gateway 2.4 answers 401 (kong-ee `aigw-master` changelog, `kong/plugins/acl/handler.lua`) | On 2.4 a missing or unknown token on an agent (the only target that keeps the anonymous fallback) gets 401 with a sub-CG ACL. `allow_when` / `deny_when` ACLs still answer 403 to any caller they don't allow, the anonymous fallback included (`acl/handler.lua`) |
 | `ai-mcp-proxy` `acl_attribute_type: oauth_access_token` reads the claims in `kong.ctx.shared.ai_mcp_oauth2`. `openid-connect` fills it in Kong Gateway 3.16 and AI Gateway 2.3+, not in 3.15 or AI Gateway 2.2 (`openid-connect/handler.lua` on `release/3.16.0.2`, `release/3.15.0.10`, `aigw-release/2.2.3`; converter feature `OIDCProtectedResourceMetadata` = 2.3) | MCP tool ACLs on a groups claim are offered on 3.16 and AI Gateway 2.3+ only: elsewhere they match nothing and deny every call |
 | `ai-rate-limiting-advanced` calendar windows (`window_type: calendar`, `limits[].period: week/month`) and `tokens_count_strategy: cost` exist in the 2.2 and 2.3 schemas | The 2.x LLM plan is a monthly cost budget plus a per-minute token cap. A monthly limit needs `month_day` (the plugin's calendar validator, Lua code not visible in the JSON schema; Konnect answers 400 `limits[1].month_day is required when period is 'month'`, `lab-verified` on 2.3.2): the builder sets `month_day: 1`. Cost uses target `input_cost` / `output_cost` (USD per 1M tokens, developer.konghq.com/ai-gateway/model-cost-management/); a target without prices counts as free |
@@ -275,12 +283,35 @@ kongctl docs, Konnect AI Gateway OpenAPI):
   storage {backend: konnect, current_version, keys}, cache.redis, credential.inbound/outbound}`. When `subject_token_type` is
   unset the plugin infers it: a JWS is an access token, anything else an API key.
 
+## Agents acting for a user (actors)
+
+AI Gateway 2.4 and Kong Gateway 3.17, `openid-connect` `principals.actors` (docs: AI Gateway OpenID Connect, "Restrict a destructive
+MCP tool to approved agents"). Not lab-verified.
+
+- The subject is resolved as usual; `sources` adds lookups: `claim` (e.g. `azp`), `act_chain` (RFC 8693 `act.sub`) or `client_id`. The
+  builder doesn't offer `client_id`: it is the strategy's own client, the same for every request.
+- The actor's `oidc` identity uses the source name as claim name: `azp`, `cid` (Okta), `appid` (AD FS) or `act.sub`.
+- An unknown actor gets 401 (`error_on_miss`); a token without the claim has no actor and passes, so the rule must require one.
+- CEL `actors` is null without an actor. Match on metadata, not on position: the docs warn that `actors[0]` can change.
+- Actors never map to Consumers or Consumer Groups. Only the `allow_when` options check the agent in the generated config.
+
+## Access rules (Access Policy Engine)
+
+AI Gateway 2.4 on Konnect (docs: Access Policy Engine). Not lab-verified.
+
+- Rules (`/v1/policies/acls`, Terraform `konnect_identity_acl`, kongctl `policies.acls`) belong to the organization; each gateway opts in
+  with `settings.access_policy_engine.enabled`. They cover models and MCP servers, not A2A agents.
+- Once on, a principal without a matching allow rule gets 403 on the whole gateway. A deny wins over an allow. Hence the generated
+  order: group, allow rule, then the gateway setting (Terraform `depends_on`).
+- A model rule matches the client-facing name; an MCP rule matches the MCP server name (the route name lost its `-route` suffix in 2.4).
+- Independent of `access.acls` and the ACL policy: any refusal rejects the request.
+
 ## AI Gateway 2.4
 
-AI Gateway 2.4.0 is the version on kong-ee `aigw-master` (`kong/enterprise_edition/aigw_meta.lua`). Plugin schemas in
-`test/fixtures/schemas/aigw-2.4` come from the `kong/kong-ai-gateway-dev:aigw-master` image built on 2026-11-25. With 2.4 the
-builder sets `min_runtime_version: "2.4"`, offers "Groups claim + ACL" on models and agents, reads Bearer API keys on
-self-managed gateways, and drops `identifier` from the LLM policy. Sources: the `changelog/unreleased` entries on
+AI Gateway 2.4 is released (2.4.2 on 2026-12-24). Plugin schemas in `test/fixtures/schemas/aigw-2.4` come from the
+`kong/kong-ai-gateway:2.4.2` image. With 2.4 the
+builder sets `min_runtime_version: "2.4"`, offers "Groups claim + ACL" on models and agents, reads Bearer API
+keys, and drops `identifier` from the LLM policy. Sources: the `changelog/unreleased` entries on
 `aigw-master`, the plugin source, and the Konnect AI Gateway OpenAPI (`x-min-runtime-version: '2.4'`).
 
 - CEL: `access_token.token`, `access_token.claims`, `tokens` (all verified tokens by type) and `actors` in plugin `condition`,
@@ -296,11 +327,10 @@ self-managed gateways, and drops `identifier` from the LLM policy. Sources: the 
 - `key-auth` / `key-auth-enc` `header_auth_schemes` (see the plugin rules table). `lab-verified` on a self-managed 2.4.0 data
   plane: `x-api-key: <key>`, `apikey: <key>` and `Authorization: Bearer <key>` all reach the model, a wrong Bearer key gets 401.
 - `openid-connect` `principals.actors` (`enabled`, `principal_by`, `sources`, e.g. `act_chain`): resolves the agents acting
-  for the user as principals; read with `kong.client.get_actors()` and CEL `actors` (first item = the caller). Not in the
-  builder yet (backlog: on-behalf-of).
+  for the user as principals (see Agents acting for a user).
 - `key-auth`, `basic-auth`, `openid-connect` `principals_cache` (Redis) shares the principal cache across nodes. All principal
   caches revalidate in the background during the last quarter of the TTL and keep serving while Kong Identity is briefly
-  unreachable. The Konnect auth strategy schema doesn't expose `principals_cache` yet.
+  unreachable. Konnect auth strategies accept `principals_cache` and `header_auth_schemes` (kongctl 1.33, Terraform 3.32).
 - Analytics payloads carry `principal.metadata` (objects and nested lists skipped). Whether Konnect Explorer can group by it
   is unverified, so the builder still keeps a BU group for BU reports.
 - `ai-rate-limiting-advanced`: `identifier`, `header_name` and `path` are deprecated and ignored in policies mode (warning
@@ -311,8 +341,8 @@ self-managed gateways, and drops `identifier` from the LLM policy. Sources: the 
 - `ai-mcp-oauth2`: 401 for a missing Consumer or Consumer Group now carries `WWW-Authenticate`; `kong.client.get_token()` on
   its routes returns the exchanged token.
 - `access-policy-engine` (Cedar policies polled from Kong Identity `GET /v1/acls`, MCP `tools/list` filtering, typed
-  principal metadata tags): breaking changes in 2.4 (no plugin config, MCP always enforced, `Action::"Connect"`). Not in the
-  builder.
+  principal metadata tags): breaking changes in 2.4 (no plugin config, MCP always enforced, `Action::"Connect"`). See Access
+  rules.
 - Konnect entity model (2.4 only): agent and MCP server upstream `targets` + `balancer`, model session affinity, Fireworks,
   Meta and Together AI providers, target `upstream_base_url`.
 - `ai-proxy` is deprecated (removal after 2.5; the builder uses `ai-proxy-advanced`), the `pricing` partial is removed (the
@@ -320,6 +350,10 @@ self-managed gateways, and drops `identifier` from the LLM policy. Sources: the 
 
 ## Tooling versions
 
+- kongctl 1.33.0 (2026-12-17) knows AI Gateway 2.4, gateway `settings` and `policies.acls`; `models` is still exported empty.
+- decK 1.69+ syncs plugin `expressions` (plans read from principal metadata are in the decK file since then); 1.71+ converts AI Gateway
+  2.4; 1.72 supports Kong Gateway 3.17 and vendors `ai-deck-converter` v0.50.4, the version the tests pin.
+- Terraform `kong/konnect` 3.32.0 adds `kind`, `konnect_identity_acl` and `konnect_ai_gateway_settings`; 3.33.0 adds Kong Gateway 3.17.
 - kongctl 1.29.0 (2026-11-20): `kongctl explain ai_gateway` still exports `models` as an empty object; policies accept
   `datastores` (1.28.4); `auth_strategies.config.anonymous` is gone (read-only, always `anonymous`).
 - decK 1.70.x vendors `ai-deck-converter` v0.32.1 and passes `MinRuntimeVersion: "2.3"`. Converter v0.45.0 (2026-11-25) knows
@@ -339,15 +373,24 @@ self-managed gateways, and drops `identifier` from the LLM policy. Sources: the 
   `tokenVault`), `AIGatewayMCPServer` (`tokenVault`, ACLs referencing `AIGatewayConsumerGroup`), `AIGatewayDatastore`
   (`redis-ce`, `redis-ee`, `vectordb`, `token-vault`), `AIGatewayConsumer`, `AIGatewayConsumerCredential` (`api-key` only).
 
-## Kong Gateway 3.17 (unreleased)
+## Kong Gateway 3.17
 
-On `master` as of 2026-11-05, no release date. Relevant to the builder once it ships:
+Released; 3.17.0.0 schemas are in `test/fixtures/schemas/gw-3.17`. Sources: the 3.17.0.0 changelog, `kong-ee` `master` and the docs.
+Generated 3.17 decK files were loaded into a 3.17.0.0 container on 2027-01-02 (schema and CEL checks only, no traffic).
 
-- `openid-connect` `credential_claims` and `principals.jit` (see Token claims).
-- `rate-limiting-advanced` `missing_identifier_behavior`: `ip` (default), `reject` (403), `skip`, `fixed_key`.
-- CEL variables `principal.type` and `principal.groups` in `condition` and ACL `allow_when` / `deny_when`.
-- `opentelemetry` `metrics.enable_credential_attribute` (`kong.auth.credential.id`) and `client_certificate`.
-- No new auth plugin gets `principals` (still `key-auth`, `basic-auth`, `openid-connect`); route `protocols` default unchanged.
+Used by the builder:
+- `openid-connect` `principals.jit` and `principals.actors`, CEL `access_token.claims` and `actors` in ACL `allow_when`.
+- `analytics-dimensions` (new, global only, Konnect only): up to 10 CEL values sent as `analytics.<name>`, which Explorer can filter and
+  group by. It replaces the reporting-only BU group when metadata (`principal.metadata.bu`) or an employee's `department` claim has it.
+- Principal caches refresh in the background, and can be shared through Redis (`principals_cache`).
+
+Not used:
+- `openid-connect` `credential_claims` (several claim paths); `rate-limiting-advanced` `missing_identifier_behavior`: `ip` (default), `reject`
+  (403), `skip`, `fixed_key`; CEL `principal.type` and `principal.groups`; `opentelemetry` `metrics.enable_credential_attribute`.
+- `acl` with `include_consumer_groups` answers 401 instead of 403 to an anonymous Consumer without groups (as AI Gateway 2.4).
+- When several rate-limiting plugins run, a refusal by one rolls back the counters of the others.
+- `ai-rate-limiting-advanced` policies still have no credential or principal matcher (3.17.0.0 schema): AI Gateway 1.x keeps `llm_providers`.
+- No AI Access Policy Engine, Token Vault or `header_auth_schemes`: AI Gateway 2.x only.
 
 ## AI Gateway 1.x (Kong Gateway + AI plugins)
 

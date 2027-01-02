@@ -32,13 +32,14 @@ function kongctlPluginNames(gw) {
   if ((gw.mcp_servers || []).length) names.add("ai-mcp-proxy");
   const acl = [...(gw.models || []), ...(gw.agents || []), ...(gw.mcp_servers || [])].some(e => e.access?.acls || e.access?.default_tool_acls);
   if (acl) names.add("acl");
+  if (gw.settings?.access_policy_engine?.enabled) names.add("access-policy-engine");
   return names;
 }
 /** Plugins the Konnect API tab creates on the control plane (bodies of POST …/core-entities/plugins). */
 function apiPlugins(text) {
   return [...text.matchAll(/core-entities\/plugins[^\n]*\n\s*-d '((?:[^']|'\$[A-Z_]+')*)'/g)].map(m => JSON.parse(m[1].replace(/'\$[A-Z_]+'/g, "X")));
 }
-const LANE_PLUGIN = { "ai-rate-limit-adv": "ai-rate-limiting-advanced", "rate-limiting-adv": "rate-limiting-advanced", "ai-proxy-adv": "ai-proxy-advanced" };
+const LANE_PLUGIN = { "ai-rate-limit-adv": "ai-rate-limiting-advanced", "rate-limiting-adv": "rate-limiting-advanced", "ai-proxy-adv": "ai-proxy-advanced", "access-policy-eng": "access-policy-engine" };
 
 const parsed = new Map();
 function view(s) {
@@ -139,6 +140,15 @@ test("version rules: nothing 3.16-only is generated for 3.15", () => {
       if (re.test(t)) fail(s, `3.16-only ${re} in 3.15 output`);
   }
   report("3.15");
+});
+
+test("version rules: nothing 3.17-only is generated for 3.16 and 3.15, nothing 2.4-only for 2.3 and 2.2", () => {
+  for (const s of CLASSES.filter(c => ["3.15", "3.16", "2.2", "2.3"].includes(c.version))) {
+    const { cfg } = parsed.get(label(s)), t = cfg.decl.text + cfg.tf.text;
+    for (const re of [/\bactors\b/, /access_token\.claims/, /analytics-dimensions|analytics_dimensions/, /access_policy_engine/, /header_auth_schemes/, ...(s.version === "2.3" ? [] : [/\bjit\b/])])
+      if (re.test(t)) fail(s, `${re} in ${s.version} output`);
+  }
+  report("3.17 / 2.4");
 });
 
 test("output tabs: Terraform only for Konnect, Konnect API only when there is something to call", () => {
