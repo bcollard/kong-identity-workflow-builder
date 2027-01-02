@@ -23,7 +23,7 @@ test("step ids are unique and every option has a label and a description", () =>
 
 test("version step: Kong Gateway versions for API Gateway and AI Gateway 1.x, AI Gateway runtimes for 2.x", () => {
   const vals = () => step("version").options(X.S).map(o => o.v);
-  for (const product of ["api", "ai1"]) { reset({ product }); assert.ok(visible("version")); assert.deepEqual(JSON.parse(JSON.stringify(vals())), ["3.16", "3.15"]); }
+  for (const product of ["api", "ai1"]) { reset({ product }); assert.ok(visible("version")); assert.deepEqual(JSON.parse(JSON.stringify(vals())), ["3.17", "3.16", "3.15"]); }
   reset({ product: "ai" }); assert.ok(visible("version")); assert.deepEqual(JSON.parse(JSON.stringify(vals())), ["2.4", "2.3", "2.2"]);
   reset({ product: "api", version: "3.16" }); X.S.product = "ai"; X.prune(); assert.equal(X.S.version, null, "a Kong Gateway version is dropped for AI Gateway 2.x");
 });
@@ -42,7 +42,7 @@ test("Token Vault: AI Gateway 2.3 MCP servers on Konnect, with an IdP token or a
 });
 
 test("scenario IDs: answers without the later steps keep their payload; AI Gateway IDs from before the version step open as 2.2", () => {
-  const api = { product: "api", deploy: "konnect", version: "3.16", caller: "apps", target: null, cred: "apikey", idp: null, record: "principals", access: "subcg", plans: ["tier-cg"], analytics: ["konnect"], upstream: null, provider: null, provision: null };
+  const api = { product: "api", deploy: "konnect", version: "3.16", caller: "apps", target: null, cred: "apikey", idp: null, record: "principals", access: "subcg", plans: ["tier-cg"], analytics: ["konnect"], upstream: null, provider: null, provision: null, actor: null };
   assert.equal(X.scenarioPayload(api).length, 1 + 9 + 2 * 2, "no characters for unanswered later steps");
   const ai = { ...api, product: "ai", version: null, target: "models", cred: "cc", idp: "ki", plans: ["llm"] };
   const old = X.scenarioId(ai, "1.7.0"), p = X.parseScenarioId(old);
@@ -216,7 +216,7 @@ test("MCP tool ACLs on a token claim need openid-connect to hand the claims over
   reset({ ...base, product: "ai1", version: "3.16" }); assert.ok(!opt("access", "claimacl").disabled);
 });
 
-test("AI Gateway 2.4 key-auth reads Bearer keys on self-managed gateways; Konnect strategies don't take the field yet", () => {
+test("AI Gateway 2.4 key-auth reads Bearer keys, self-managed and Konnect", () => {
   const base = { product: "ai", version: "2.4", caller: "employees", target: "models", cred: "apikey", record: "consumers", access: "none", plans: ["none"], analytics: ["prom"] };
   reset({ ...base, deploy: "self" });
   let d = X.derive(X.S), y = X.genDeclarative(X.S, d).text;
@@ -225,8 +225,9 @@ test("AI Gateway 2.4 key-auth reads Bearer keys on self-managed gateways; Konnec
   assert.doesNotMatch(X.genDeclarative(X.S, X.derive(X.S)).text, /header_auth_schemes/);
   reset({ ...base, deploy: "konnect", analytics: ["konnect"] });
   d = X.derive(X.S); y = X.genDeclarative(X.S, d).text;
-  assert.doesNotMatch(y, /header_auth_schemes/); assert.match(y, /min_runtime_version: "2\.4"/);
-  assert.ok(d.notes.some(n => /Konnect key-auth strategies don't accept that field yet/.test(n)));
+  assert.match(y, /header_auth_schemes: \[Bearer\]/); assert.match(y, /min_runtime_version: "2\.4"/);
+  reset({ ...base, deploy: "konnect", version: "2.3", analytics: ["konnect"] });
+  assert.doesNotMatch(X.genDeclarative(X.S, X.derive(X.S)).text, /header_auth_schemes/);
 });
 
 test("Token Vault first-call view: only for per-user enrollment; lanes and steps agree; version-aware hand-off", () => {
@@ -302,4 +303,81 @@ test("employees on AI Gateway 2.3+: principals provisioned just in time by the t
   const pipeApi = X.genApi(X.S, d).text;
   assert.match(pipeApi, /# Principal \(identity/); assert.doesNotMatch(pipeApi, /trusted-idps|vault_enabled/);
   assert.equal(X.parseScenarioId(X.scenarioId(X.S)).state.provision, "pipeline");
+});
+
+test("apps and agents: principals ahead by default, JIT on request without the employee claims", konnectOnly, () => {
+  const base = { product: "ai", deploy: "konnect", version: "2.4", caller: "agents", target: "mcp", cred: "cc", idp: "entra", record: "principals", access: "subcg", plans: ["none"], upstream: "none" };
+  reset(base); assert.ok(visible("provision")); assert.equal(opt("provision", "pipeline").tag, "rec"); assert.match(opt("provision", "jit").why, /user/);
+  // IDs from before the step covered agents created the principal ahead: same payload, same meaning
+  const old = X.scenarioPayload({ ...X.S, provision: null });
+  assert.equal(X.scenarioPayload({ ...X.S, provision: "pipeline" }), old);
+  assert.notEqual(X.scenarioPayload({ ...X.S, provision: "jit" }), old);
+  assert.equal(X.parseScenarioId(X.scenarioId({ ...X.S, provision: null }, "1.12.0")).state.provision, "pipeline");
+  reset({ ...base, provision: "pipeline" });
+  assert.match(X.genApi(X.S, X.derive(X.S)).text, /"kind":"agent"/); assert.match(X.genTf(X.S, X.derive(X.S)).text, /kind\s+= "agent"/);
+  reset({ ...base, provision: "jit" });
+  const d = X.derive(X.S), api = X.genApi(X.S, d).text;
+  assert.equal(JSON.stringify(d.jit), JSON.stringify({ emp: false, mapping: { identifier: "azp", groups: "roles", metadata: { consumer_groups: "roles" } }, claims: ["roles"] }));
+  assert.ok(!("bu" in d.meta), "no business unit in a client credentials token");
+  assert.doesNotMatch(api, /\$P'|v1\/agents/, "no principal to link before the first call");
+  assert.ok(d.warns.some(w => /as users/.test(w)));
+  reset({ ...base, idp: "ki" }); assert.ok(!visible("provision"), "Kong Identity clients are linked, not provisioned");
+});
+
+test("Kong Gateway 3.17: JIT, token-claim ACLs with principals and actors; not on 3.16", konnectOnly, () => {
+  const base = { product: "api", deploy: "konnect", caller: "employees", cred: "oidc", idp: "okta", record: "principals", plans: ["none"] };
+  reset({ ...base, version: "3.16" });
+  assert.ok(!visible("provision")); assert.ok(!visible("actor")); assert.match(opt("access", "claimacl").disabled, /3\.17/);
+  reset({ ...base, version: "3.17" });
+  assert.ok(visible("provision")); assert.ok(visible("actor")); assert.ok(!opt("access", "claimacl").disabled);
+  reset({ ...base, version: "3.17", access: "claimacl", provision: "jit", actor: "client" });
+  const y = X.genDeclarative(X.S, X.derive(X.S)).text;
+  assert.match(y, /jit: \{ claims: \[name, email, groups, department\] \}, actors: \{ enabled: true, sources: \[\{ type: claim, claim: \[cid\] \}\] \}/);
+  assert.match(y, /allow_when: \['has\(access_token\.claims\.groups\) && "orders-api-users" in access_token\.claims\.groups && actors != null && actors\.exists/);
+  assert.doesNotMatch(y, /authenticated_groups_claim/);
+  reset({ ...base, cred: "apikey", idp: null, version: "3.17" }); assert.match(opt("access", "claimacl").disabled, /API keys/);
+});
+
+test("agents acting for an employee: second principal, checked only by allow_when options", konnectOnly, () => {
+  const base = { product: "ai", deploy: "konnect", version: "2.4", caller: "employees", target: "mcp", cred: "oidc", idp: "entra", record: "principals", provision: "jit", upstream: "none", plans: ["none"] };
+  reset({ ...base, version: "2.3" }); assert.ok(!visible("actor"), "2.4 only");
+  reset({ ...base, access: "meta", actor: "chain" });
+  let d = X.derive(X.S);
+  assert.match(X.genDeclarative(X.S, d).text, /actors: \{ enabled: true, sources: \[\{ type: act_chain \}\] \}/);
+  assert.match(X.genApi(X.S, d).text, /# Agent principal[\s\S]*"name":"act\.sub"/);
+  assert.ok(X.buildSeq(X.S, d).steps.some(s => /actor support-agent/.test(s.l)));
+  assert.ok(!d.warns.some(w => /doesn't check the agent/.test(w)));
+  reset({ ...base, access: "subcg", actor: "client" });
+  d = X.derive(X.S); assert.ok(d.warns.some(w => /doesn't check the agent/.test(w)));
+  // "none" is what earlier IDs mean
+  assert.equal(X.scenarioPayload({ ...X.S, actor: "none" }), X.scenarioPayload({ ...X.S, actor: null }));
+  assert.equal(X.parseScenarioId(X.scenarioId({ ...X.S, actor: null }, "1.12.0")).state.actor, "none");
+  assert.equal(X.parseScenarioId(X.scenarioId(X.S)).state.actor, "client");
+});
+
+test("access rules: AI Gateway 2.4 models and MCP servers with principals; allow rule before the engine is on", konnectOnly, () => {
+  const base = { product: "ai", deploy: "konnect", version: "2.4", caller: "agents", target: "mcp", cred: "cc", idp: "entra", record: "principals", provision: "pipeline", upstream: "none", plans: ["none"] };
+  reset({ ...base, version: "2.3" }); assert.match(opt("access", "rules").disabled, /2\.4/);
+  reset({ ...base, target: "a2a" }); assert.match(opt("access", "rules").disabled, /A2A/);
+  reset({ ...base, record: "claims" }); assert.match(opt("access", "rules").disabled, /principals/);
+  reset({ ...base, product: "api", version: "3.17" }); assert.equal(opt("access", "rules"), undefined);
+  for (const [target, res] of [["mcp", /"type":"McpServer","name":"github-tools"/], ["models", /"type":"Model","model_id":"gpt-large"/]]) {
+    reset({ ...base, target, upstream: target === "mcp" ? "none" : null, access: "rules" });
+    const d = X.derive(X.S), cfg = { decl: X.genDeclarative(X.S, d), api: X.genApi(X.S, d), tf: X.genTf(X.S, d) };
+    assert.match(cfg.decl.text, /access_policy_engine: \{ enabled: true \}/); assert.match(cfg.api.text, res); assert.match(cfg.api.text, /groups\/\$G\/membership/);
+    assert.match(cfg.tf.text, /depends_on\s+= \[konnect_identity_acl\.users\]/);
+    assert.ok(d.warns.some(w => /deny by default/.test(w)));
+    assert.match(X.applyPlan(X.S, d, cfg, X.outputTabs(X.S, cfg))[0].note, /without an allow rule get 403/);
+  }
+  reset({ ...base, access: "rules", provision: "jit" });
+  assert.doesNotMatch(X.genApi(X.S, X.derive(X.S)).text, /\/membership/, "JIT fills the group from the claim");
+});
+
+test("business unit on Kong Gateway 3.17: a custom dimension replaces the reporting-only group", konnectOnly, () => {
+  const base = { product: "api", deploy: "konnect", caller: "apps", cred: "apikey", record: "principals", access: "none", plans: ["none"], analytics: ["konnect", "bu"] };
+  reset({ ...base, version: "3.16" }); assert.equal(X.derive(X.S).groups.length, 1);
+  reset({ ...base, version: "3.17" });
+  const d = X.derive(X.S); assert.equal(d.groups.length, 0);
+  assert.match(X.genDeclarative(X.S, d).text, /name: business_unit, value: principal\.metadata\.bu/);
+  reset({ ...base, version: "3.17", record: "consumers" }); assert.equal(X.derive(X.S).groups.length, 1, "Consumers carry no business unit");
 });

@@ -41,18 +41,24 @@ The version step offers 2.3 (since v1.8.0): MCP `allow_when` and Token Vault use
 - MCP hit limits with the native `rate_limiting` block (per tool or method) next to `rate-limiting-advanced`.
 - Policy `expressions`, `credential_claims`, `principals.jit`.
 
-## AI Gateway 2.4
+## AI Gateway 2.4 and Kong Gateway 3.17
 
-The version step offers 2.4 (since v1.10.0). Still to do:
+Generated since the 3.17 / 2.4.2 update, checked against schemas only. Lab runs to do first:
 
-- Lab runs on a published 2.4 image (the 2026-11-25 runs used an `aigw-master` build): claim `allow_when` on agents, the
-  Konnect side once Konnect accepts `min_runtime_version: "2.4"`, real Codex or Cursor clients (the lab used curl).
-- `header_auth_schemes` and `principals_cache` on Konnect auth strategies, once the Konnect schema lists them.
-- On-behalf-of with `openid-connect` `principals.actors` and CEL `actors` (agent acting for a user).
-- Konnect Explorer grouping by `principal.metadata` (2.4 sends it): BU reports without a BU group.
-- Agent and MCP server upstream `targets` + `balancer` (2.4 entity model).
+- JIT with an Entra ID client credentials token: principal `kind`, which claims arrive, `azp` as identifier.
+- Actors: agent client claim (`azp`) and `act` chain; unknown agent (401), unapproved agent (403), no agent (403).
+- Access rules: allow rule then engine on, caller outside the group (403), and the Token Vault virtual tools behind a rule on the server.
+- Groups claim ACL with principals on MCP servers (`allow_when` on `access_token.claims`) and on Kong Gateway 3.17.
+- `analytics.business_unit` in Konnect Explorer.
+
+Still to generate:
+
+- `principals_cache` (Redis) on the auth strategies; agent and MCP server upstream `targets` + `balancer`.
+- Cedar access rules that test the actors; access rules per tool.
+- Recommend JIT principals over token claims for employees on Konnect, if AI Cost Management needs to name them.
 - Report the converter false positive (`mcpRouteIdentifiesCaller` ignores `consumer_groups_claim`) upstream.
-- kongctl 1.27+ `identity:` block in the kongctl tab for Konnect principals paths (today the Konnect API tab names the path).
+- kongctl `identity:` and `policies:` blocks in the kongctl tab (today the Konnect API tab names the path).
+- DB-less note: `POST /config` rejects decK files whose Consumers list `groups` (500 on 3.17.0.0). The header comment says they work.
 
 ## Kong Identity JIT provisioning
 
@@ -61,14 +67,13 @@ The version step offers 2.4 (since v1.10.0). Still to do:
   removing a user from an IdP group removes the Kong Identity group membership.
 - The "Provisioned ahead by your pipeline" option is the pre-v1.11.0 output (lab-verified as such for the identity link);
   no Konnect-side cleanup of leavers is generated.
-- API Gateway: `principals.jit` is on `kong-ee` master (no 3.16 release seen yet); offer it once a Kong Gateway release ships it.
 
 ## Wizard variables not covered yet
 
 | Variable | Why it matters |
 |---|---|
 | Several caller populations on one AI model | One `openid-connect` strategy per model: generate `issuers_allowed` + `extra_jwks_uris` on it, with a claim unique across issuers, or a second model per issuer |
-| Token exchange / on-behalf-of (RFC 8693, actor token) | Agents acting for a user; `openid-connect` token exchange and `ai-mcp-oauth2` token exchange; `principals.actors` and CEL `actors` on AI Gateway 2.4 |
+| Token exchange (RFC 8693) | `openid-connect` and `ai-mcp-oauth2` token exchange at the gateway. Reading an existing `act` chain is covered (actors) |
 | MCP OAuth (`ai-mcp-oauth2`) | MCP clients discovering the auth server through protected-resource metadata (`openid-connect` `protected_resource_metadata`, 3.16 / AI Gateway 2.3) |
 | Principal groups and trusted IdPs | Kong Identity groups (`principal.groups` in CEL, 3.17 / AI Gateway 2.3) could replace sub-CGs in metadata; trusted IdPs JIT-provision principals |
 | Kong Operator manifests | `AIGateway*` CRDs could fill a Kubernetes tab for AI Gateway 2.x; there are no Kong Identity CRDs |

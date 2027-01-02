@@ -55,6 +55,7 @@
     "paths": "scalar",
     "preserve_host": "scalar",
     "protocols": "scalar",
+    "ref": "scalar",
     "regex_priority": "scalar",
     "request_buffering": "scalar",
     "response_buffering": "scalar",
@@ -105,6 +106,12 @@
   "name": "scalar",
   "token_vault": "open",
   "type": "scalar"
+ },
+ "budget_status": {
+  "exposed": "scalar",
+  "options": {
+   "timeout": "scalar"
+  }
  },
  "ca_certificates": {
   "cert": "scalar",
@@ -244,6 +251,7 @@
     "paths": "scalar",
     "preserve_host": "scalar",
     "protocols": "scalar",
+    "ref": "scalar",
     "regex_priority": "scalar",
     "request_buffering": "scalar",
     "response_buffering": "scalar",
@@ -430,6 +438,7 @@
    "balancer": {
     "": "open"
    },
+   "listed": "scalar",
    "logging": {
     "audits": "scalar",
     "max_payload_size": "scalar",
@@ -483,6 +492,7 @@
     "paths": "scalar",
     "preserve_host": "scalar",
     "protocols": "scalar",
+    "ref": "scalar",
     "regex_priority": "scalar",
     "request_buffering": "scalar",
     "response_buffering": "scalar",
@@ -536,6 +546,38 @@
   "labels": "open",
   "name": "scalar",
   "type": "scalar"
+ },
+ "routes": {
+  "config": {
+   "destinations": {
+    "ip": "scalar",
+    "port": "scalar"
+   },
+   "headers": "open",
+   "hosts": "scalar",
+   "https_redirect_status_code": "scalar",
+   "methods": "scalar",
+   "name": "scalar",
+   "path_handling": "scalar",
+   "paths": "scalar",
+   "preserve_host": "scalar",
+   "protocols": "scalar",
+   "ref": "scalar",
+   "regex_priority": "scalar",
+   "request_buffering": "scalar",
+   "response_buffering": "scalar",
+   "snis": "scalar",
+   "sources": {
+    "ip": "scalar",
+    "port": "scalar"
+   },
+   "strip_path": "scalar",
+   "tags": "scalar"
+  },
+  "display_name": "scalar",
+  "enabled": "scalar",
+  "labels": "open",
+  "name": "scalar"
  },
  "snis": {
   "certificate": "scalar",

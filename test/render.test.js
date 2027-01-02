@@ -228,6 +228,19 @@ test("multi-choice steps: hint and checkboxes, \"No plan\" moves on, other picks
   assert.match(text(doc.getElementById("b-next")), /1 selected/);
   choose("No plan");
   assert.match(h2(), /track usage/i, "\"No plan\" moves to the next step");
+  // analytics is optional: the workflow is already there, with nothing selected
+  const res = doc.getElementById("result");
+  assert.equal(res.hidden, false, "result shown without analytics");
+  assert.ok(doc.querySelectorAll("#diagram g.msg").length > 0 && doc.getElementById("code").textContent.length > 0, "diagram and code");
+  assert.match(text(doc.querySelector("#question .eyebrow")), /Optional/);
+  assert.equal(doc.getElementById("b-next").disabled, false);
+  const id = text(doc.getElementById("sid"));
+  const shared = openPage(null, `https://builder.test/identity-paths/s/${id}`);
+  assert.equal(shared.document.getElementById("result").hidden, false, "its shared link opens the result");
+  assert.equal(shared.document.getElementById("notice").hidden, true);
+  shared.close();
+  choose("Prometheus + Grafana");
+  assert.match(doc.getElementById("code").textContent, /prometheus/, "a selected tool is added to the config");
   w.close();
 });
 
