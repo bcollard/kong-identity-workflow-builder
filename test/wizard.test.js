@@ -1,7 +1,7 @@
 // Wizard rules: visibility, disabled options, pruning, no dead ends.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { loadLogic, KONNECT, explorable } = require("./lib/app");
+const { loadLogic, KONNECT, allPaths, explorable, runtimeClasses } = require("./lib/app");
 
 const X = loadLogic();
 const BLANK = JSON.stringify(X.S);
@@ -427,4 +427,14 @@ test("Entra ID: the audience is the API's client ID (aud in v2.0 tokens), kong-g
     const d = X.derive(X.S); assert.match(X.genDeclarative(X.S, d).text, idp === "entra" ? /audience_required: \["<api app client_id>"\]/ : /audience_required: \[kong-gateway\]/, `${product} ${idp}`);
     assert.match(X.genTf(X.S, d).text, idp === "entra" ? /= \["<api app client_id>"\]/ : /= \["kong-gateway"\]/);
   }
+});
+
+test("the live blueprint works on incomplete answers: every prefix of every path, and every path with one answer missing", () => {
+  const seen = new Set(), errs = new Map();
+  const check = (s, what) => { const k = JSON.stringify(s); if (seen.has(k)) return; seen.add(k); try { X.derive(s); } catch (e) { errs.set(`${what}: ${e.message}`, k); } };
+  for (const p of runtimeClasses(allPaths(X))) {
+    const s = JSON.parse(BLANK);
+    for (const k of X.ID_STEPS) { s[k] = p[k]; check(structuredClone(s), `up to ${k}`); check({ ...p, [k]: Array.isArray(p[k]) ? [] : null }, `without ${k}`); }
+  }
+  assert.ok(seen.size > 1000); assert.deepEqual([...errs].slice(0, 5), []);
 });

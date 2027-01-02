@@ -14,5 +14,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0 · runs ai-deck-converter for the deck ai sync tests
         with: { go-version-file: test/tools/aigw-convert/go.mod, cache-dependency-path: test/tools/aigw-convert/go.sum }
       - run: npm ci
-      - name: Unit, schema, consistency and render tests
+      - name: Types
+        run: npm run typecheck
+      - name: Unit, schema, consistency, render and browser tests (the runner's own Chrome)
         run: npm test

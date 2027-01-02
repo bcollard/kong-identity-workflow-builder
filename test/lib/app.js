@@ -1,6 +1,6 @@
-// Load the wizard's pure logic (everything above "result rendering") from site/index.html into a VM context.
+// The wizard's logic (site/js/logic.mjs), and helpers that walk its answer paths.
 
-const { PAGE, pageHtml, loadLogic } = require("../../server/logic");
+const { loadLogic } = require("../../server/logic");
 
 // Control planes in scope. Default: self-managed only. IWB_DEPLOY=self,konnect runs the Konnect paths too.
 const DEPLOYS = (process.env.IWB_DEPLOY || "self").split(",").map(x => x.trim()).filter(Boolean);
@@ -49,4 +49,4 @@ function render(X, state) {
 
 const label = s => CORE.map(f => s[f] ?? "-").join("/") + "/" + s.plans.join("+") + "/" + s.analytics.join("+");
 
-module.exports = { DEPLOYS, KONNECT, explorable, loadLogic, allPaths, runtimeClasses, render, label, pageHtml, PAGE };
+module.exports = { DEPLOYS, KONNECT, explorable, loadLogic, allPaths, runtimeClasses, render, label };

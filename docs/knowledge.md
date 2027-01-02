@@ -5,7 +5,7 @@ Checked on 2027-01-02: Kong Gateway 3.17.0.0 and AI Gateway 2.4.2 are the latest
 (supported until 2027-03-30); 2.3 is a rolling release whose support ended on 2026-12-04; 2.4 is the current rolling release
 (docs `_data/products/ai-gateway.yml`, version support policy). The version step picks 2.4, 2.3 or 2.2 for AI Gateway 2.x.
 Each fact names its source: Kong docs (developer.konghq.com), the Kong Gateway source, the Konnect Terraform
-provider, or a lab run (`lab-verified`). Check the source before changing a rule in `site/index.html`.
+provider, or a lab run (`lab-verified`). Check the source before changing a rule in `site/js/`.
 
 ## Identity records
 

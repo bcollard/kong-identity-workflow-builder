@@ -5,6 +5,7 @@ const { execFileSync } = require("child_process");
 const http = require("http");
 const vm = require("vm");
 const { loadLogic, allPaths, label } = require("./lib/app");
+const { modules } = require("../server/logic");
 
 const X = loadLogic();
 const PATHS = allPaths(X);
@@ -43,16 +44,18 @@ test("every option any step can offer has a permanent code (all control planes)"
   for (const [k, v] of Object.entries(X.CODES)) assert.ok(v.length <= 31 && new Set(v).size === v.length, `${k}: ≤ 31 unique codes`);
 });
 
+/** ID_STEPS and CODES as written in a source file. */
+const codesIn = src => { const lit = n => new RegExp(`const ${n} = ([\\[{][\\s\\S]*?[\\]}]);`).exec(src)[1]; return JSON.parse(vm.runInNewContext(`JSON.stringify({ID_STEPS:${lit("ID_STEPS")},CODES:${lit("CODES")}})`)); };
+
 test("codes are append-only compared with the last release tag", t => {
   let tag;
   try { tag = execFileSync("git", ["describe", "--tags", "--abbrev=0", "--match", "v*"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
   catch { return t.skip("no release tag yet"); }
-  const html = execFileSync("git", ["show", `${tag}:site/index.html`], { encoding: "utf8" });
-  const cut = html.indexOf("/* ---------- result rendering");
-  const src = html.slice(html.lastIndexOf("<script>", cut) + 8, cut);
-  const ctx = vm.createContext({});
-  vm.runInContext(`${src}\nthis.R={ID_STEPS,CODES};`, ctx);
-  const old = ctx.R;
+  const show = f => execFileSync("git", ["show", `${tag}:${f}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  let source; try { source = show("site/js/scenario-id.mjs"); } catch { source = show("site/index.html"); }   // one file up to v1.13.1
+  const old = codesIn(source);
+  const now = codesIn(modules()["scenario-id.mjs"]);   // the reader works on the current layout too
+  assert.deepEqual(now, JSON.parse(JSON.stringify({ ID_STEPS: X.ID_STEPS, CODES: X.CODES })));
   assert.deepEqual([...X.ID_STEPS.slice(0, old.ID_STEPS.length)], [...old.ID_STEPS], `ID_STEPS changed since ${tag}`);
   for (const [k, v] of Object.entries(old.CODES)) assert.deepEqual([...X.CODES[k].slice(0, v.length)], [...v], `CODES.${k} changed since ${tag}`);
 });
@@ -76,7 +79,7 @@ test("typos, truncation and foreign strings are rejected; ambiguous letters are 
 test("opening an ID: same version, older version, unknown codes, answers this version no longer accepts", () => {
   const reset = () => Object.assign(X.S, JSON.parse(BLANK));
   const s = PATHS.find(p => p.product === "api" && p.record === "consumers");
-  reset(); let r = X.openScenario(X.scenarioId(s, X.APP_VERSION));
+  reset(); let r = X.openScenario(X.scenarioId(s, X.config.version));
   assert.ok(r.ok); assert.equal(r.message, "");
   reset(); r = X.openScenario(X.scenarioId(s, "0.9.0"));
   assert.ok(r.ok); assert.match(r.message, /Shared from v0\.9\.0/);
@@ -101,7 +104,7 @@ test("server: routes, version stamp and scenario API", async () => {
   try {
     assert.equal((await get("/")).headers.location, "/identity-paths/");
     const page = await get("/identity-paths/");
-    assert.equal(page.code, 200); assert.match(page.body, /const APP_VERSION = "1\.4\.0";/);
+    assert.equal(page.code, 200); assert.match(page.body, /id="app-config">\{"version":"1\.4\.0"/);
     const s = PATHS.find(p => p.analytics.includes("prom"));
     const id = X.scenarioId(s, "1.3.0");
     assert.equal((await get(`/identity-paths/s/${id}`)).code, 200);
@@ -119,8 +122,13 @@ test("server: routes, version stamp and scenario API", async () => {
     // CSP allows exactly the page's inline scripts, as served
     const csp = page.headers["content-security-policy"];
     const crypto = require("crypto");
+    const main = /<script type="module" src="([^"]+)">/.exec(page.body)[1], mod = await get(main);
+    assert.equal(main, "/identity-paths/assets/1.4.0/js/main.mjs"); assert.equal(mod.code, 200); assert.match(mod.headers["content-type"], /^text\/javascript/); assert.match(mod.headers["cache-control"], /immutable/);
+    for (const p of ["/identity-paths/assets/1.3.0/js/main.mjs", "/identity-paths/assets/1.4.0/js/nope.mjs", "/identity-paths/assets/1.4.0/../../server.js", "/identity-paths/assets/1.4.0/js/__proto__"]) assert.equal((await get(p)).code, 404, p);
+    const css = await get("/identity-paths/assets/1.4.0/style.css");
+    assert.ok(page.body.includes('<link rel="stylesheet" href="/identity-paths/assets/1.4.0/style.css">')); assert.equal(css.code, 200); assert.match(css.headers["content-type"], /^text\/css/); assert.match(css.headers["cache-control"], /immutable/);
     const inline = [...page.body.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
-    assert.equal(inline.length, 2, "Google tag loader + app");
+    assert.equal(inline.length, 1, "the Google tag loader only");
     for (const js of inline) assert.ok(csp.includes(`'sha256-${crypto.createHash("sha256").update(js).digest("base64")}'`), "inline script hash in CSP");
     assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/);
     assert.match(csp, /frame-ancestors 'none'/);
