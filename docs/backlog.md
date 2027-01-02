@@ -43,11 +43,14 @@ The version step offers 2.3 (since v1.8.0): MCP `allow_when` and Token Vault use
 
 ## AI Gateway 2.4 and Kong Gateway 3.17
 
-Generated since the 3.17 / 2.4.2 update, checked against schemas only. Lab runs to do first:
+Lab-verified on 2027-01-02 (AI Gateway 2.4.2 on Konnect, Keycloak, MCP server): JIT with client credentials (Keycloak and Entra ID), actors from a client claim and
+from an `act` claim, access rules on a group with JIT and API members, Token Vault enrollment behind an access rule. Still to run:
 
-- JIT with an Entra ID client credentials token: principal `kind`, which claims arrive, `azp` as identifier.
-- Actors: agent client claim (`azp`) and `act` chain; unknown agent (401), unapproved agent (403), no agent (403).
-- Access rules: allow rule then engine on, caller outside the group (403), and the Token Vault virtual tools behind a rule on the server.
+- Entra ID employees (`preferred_username`, `department`, app roles), and the acting agent with an Entra token.
+- JIT with access rules: 403 on some first calls (see `docs/knowledge.md`). Find the cause, report it, and re-run the Entra ID scenario, whose
+  recorded result has one failed check because of it. Check whether metadata and Consumer Groups have the same problem.
+- An `act` claim issued by a real token exchange (the lab used a hardcoded claim).
+- Access rules on models, and a rule that lists tools on a server with Token Vault.
 - Groups claim ACL with principals on MCP servers (`allow_when` on `access_token.claims`) and on Kong Gateway 3.17.
 - `analytics.business_unit` in Konnect Explorer.
 
@@ -57,7 +60,7 @@ Still to generate:
 - Cedar access rules that test the actors; access rules per tool.
 - Recommend JIT principals over token claims for employees on Konnect, if AI Cost Management needs to name them.
 - Report the converter false positive (`mcpRouteIdentifiesCaller` ignores `consumer_groups_claim`) upstream.
-- kongctl `identity:` and `policies:` blocks in the kongctl tab (today the Konnect API tab names the path).
+- kongctl script for Dev Portal paths (DCR provider, auth strategy, API, publication).
 - DB-less note: `POST /config` rejects decK files whose Consumers list `groups` (500 on 3.17.0.0). The header comment says they work.
 
 ## Kong Identity JIT provisioning

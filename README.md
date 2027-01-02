@@ -11,7 +11,8 @@ A single-page wizard that turns a few answers into a Kong identity blueprint:
 5. Access control, upstream credentials for MCP servers (Kong Identity Token Vault, AI Gateway 2.3+), usage plans and analytics (optional)
 
 It shows which Consumer Groups are really needed (sub-CGs, tier-CGs, BU-CGs) and who owns them, plays an animated
-sequence diagram, and generates kongctl/decK, Konnect API and Terraform snippets.
+sequence diagram, and generates kongctl/decK, Konnect API and Terraform snippets. The Kong Identity setup comes as a kongctl script,
+as API calls or as Terraform.
 
 Combinations whose core path matches one of five scenarios run end to end in a lab are badged as validated;
 everything else is a generated draft.

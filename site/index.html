@@ -279,14 +279,17 @@ const VAULT = {
   "custom-oauth":{label:"Other OAuth service",tpl:"custom-oauth",auth:"custom",slug:"internal"},
   "static_secret":{label:"API key or token",tpl:"static_secret",auth:"static",slug:"internal"}};
 const oidcLike = s=>s.cred==="oidc"||s.cred==="cc";
+/** Entra ID v2.0 tokens always carry the API app registration's client ID as aud; the other issuers can be set to send kong-gateway. */
+const audOf = s => s.idp==="entra" ? '"<api app client_id>"' : "kong-gateway";
 const d0issuer = s => s.idp ? IDP[s.idp].issuer : "";
 /** Automatic user provisioning (JIT): callers with a token from an external IdP, Konnect, AI Gateway 2.3+ or Kong Gateway 3.17. */
-const jitEligible = s=>s.deploy==="konnect"&&(aigwAtLeast(s,3)||gw317(s))&&oidcLike(s)&&s.caller!=="portal"&&!!s.idp&&s.idp!=="ki"&&s.record==="principals";
+const jitEligible = s=>s.deploy==="konnect"&&(aigwAtLeast(s,3)||gw317(s))&&oidcLike(s)&&s.caller!=="portal"&&!!s.idp&&s.idp!=="ki"&&s.record==="principals"
+  &&!(s.idp==="adfs"&&s.caller!=="employees");   // AD FS client tokens name the caller in appid only, which Konnect refuses as an identifier
 /** What answers without the provisioning step mean: employees always got JIT, apps and agents a principal created ahead. */
 const provisionDefault = s=>s.caller==="employees"?"jit":"pipeline";
 /** An agent calling with an employee's token can be resolved as a second principal (principals.actors): AI Gateway 2.4, Kong Gateway 3.17. */
 const actorEligible = s=>s.deploy==="konnect"&&(aigw24(s)||gw317(s))&&s.caller==="employees"&&s.cred==="oidc"&&!!s.idp&&s.record==="principals";
-const ACTOR_CLAIM = {okta:"cid",entra:"azp",keycloak:"azp",adfs:"appid"};   // claim naming the OAuth client in a user's token
+const CLIENT_CLAIM = {okta:"cid",entra:"azp",keycloak:"azp",adfs:"appid"};   // claim naming the OAuth client in a user's token
 /** Principals with an ACL on a token claim: CEL allow_when on access_token.claims (AI Gateway 2.4, Kong Gateway 3.17). */
 const claimCel = s=>s.access==="claimacl"&&(s.record==="principals"||(isAI(s)&&s.target!=="mcp"));
 /** Per-caller LLM budget key: the principal on AI Gateway 2.3+ (all its credentials share one budget), else the (virtual) credential. */
@@ -373,7 +376,7 @@ const STEPS = [
    {v:"pipeline",label:"Provisioned ahead by your pipeline",s:"Your identity pipeline creates each principal (oidc identity + metadata) through the Konnect API, kongctl or Terraform, and removes leavers.",ex:"konnect_identity_principal",tag:s.caller==="employees"?null:"rec",tagText:"Recommended"}]},
  {id:"actor",title:"Agent in between",ask:"Does an AI agent call with the employee's token?",visible:actorEligible,help:s=>"The employee stays the subject: groups, plans and usage are theirs. <b>principals.actors</b> adds a second lookup, so the gateway also knows which agent makes the call. Without it, an agent acting for a user looks like the user.",options:s=>[
    {v:"none",label:"No, or no need to tell",s:"Only the employee is identified."},
-   {v:"client",label:"Yes · agent's OAuth client",s:`The agent signs the employee in with its own client: the <code>${ACTOR_CLAIM[s.idp]||"azp"}</code> claim names it.`,ex:"principals.actors · claim"},
+   {v:"client",label:"Yes · agent's OAuth client",s:`The agent signs the employee in with its own client: the <code>${CLIENT_CLAIM[s.idp]||"azp"}</code> claim names it.`,ex:"principals.actors · claim"},
    {v:"chain",label:"Yes · delegation chain",s:"The token comes from a token exchange (RFC 8693) and lists the agents in its <code>act</code> claim. Check that your IdP emits it.",ex:"principals.actors · act_chain"}]},
  {id:"upstream",title:"Upstream auth",ask:"How does the gateway authenticate to the MCP server's upstream?",visible:s=>isAI(s)&&s.target==="mcp",help:s=>"<b>Token Vault</b> (Kong Identity) stores upstream credentials for GitHub, Slack and other services. The AI Gateway exchanges the caller's token with Token Vault (RFC 8693) for the matching credential and injects it: the caller and its agent never hold it. The upstream service only sees standard OAuth (consent once, then refresh), so it needs no token exchange support.",options:s=>{
    const why=!aigwAtLeast(s,3)?"Token Vault needs AI Gateway 2.3 or later.":s.deploy!=="konnect"?"Token Vault is Konnect only.":(s.cred==="apikey"&&s.record!=="principals")?"Token Vault exchanges an IdP token or a Kong Identity API key. Consumer keys can't be exchanged: pick principals.":null;
@@ -554,17 +557,18 @@ function derive(s){
   if(buDim && !buExpr && !groups.some(g=>g.name.startsWith("bu-")) && (s.analytics.includes("konnect")||ai)) groups.push({name:`bu-${who.bu}`,kind:"bu",owner:ai?"AI team":"Org admin",carries:"nothing: lets analytics group by BU",memb});
   if(pr){ if(!cc) meta.bu=who.bu; if(groups.length) meta.consumer_groups=groups.map(g=>g.name); }
   // OIDC principal lookups key on principal_claim (default sub): the oidc identity must use the same claim
-  const princClaim = pr && s.cred!=="apikey" && idp && s.idp!=="ki" && credClaim && credClaim!=="sub" ? credClaim : null;
+  // JIT for apps and agents: Konnect refuses claims that name the client (azp, appid, client_id…) as identifier, so they key on sub (oid in Entra ID)
+  const princClaim = cc ? (s.idp==="entra"?"oid":null) : pr && s.cred!=="apikey" && idp && s.idp!=="ki" && credClaim && credClaim!=="sub" ? credClaim : null;
   // Automatic user provisioning (JIT): the trusted IdP creates the caller's principal on the first call
   const jit = jitEligible(s) && s.provision==="jit" ? (()=>{
     const emp=s.caller==="employees", metadata=emp?{bu:"department"}:{};   // client credentials tokens carry no name, email or department
     if(meta.consumer_groups) metadata.consumer_groups=idp.groups;
     if(meta.subscriptions) metadata.subscriptions=idp.groups;
-    const mapping=Object.assign(princClaim?{identifier:princClaim}:{}, emp?{display_name:"name",email:"email"}:{}, {groups:idp.groups}, Object.keys(metadata).length?{metadata}:{});
-    return {emp, mapping, claims:[...new Set([...(emp?["name","email"]:[]),idp.groups,...Object.values(metadata)])]};
+    const mapping=Object.assign(princClaim?{identifier:princClaim}:{}, emp?{display_name:"name",email:"email"}:{display_name:CLIENT_CLAIM[s.idp]}, {groups:idp.groups}, Object.keys(metadata).length?{metadata}:{});
+    return {emp, mapping, claims:[...new Set([...(emp?["name","email"]:[CLIENT_CLAIM[s.idp]]),idp.groups,...Object.values(metadata)])]};
   })() : null;
   // The agent behind the employee: a second principal, looked up from a client claim or the act chain
-  const actor = actorEligible(s) && s.actor && s.actor!=="none" ? {name:"support-agent", claim:s.actor==="client"?ACTOR_CLAIM[s.idp]:null, id:s.actor==="client"?ACTOR_CLAIM[s.idp]:"act.sub"} : null;
+  const actor = actorEligible(s) && s.actor && s.actor!=="none" ? {name:"support-agent", claim:s.actor==="client"?CLIENT_CLAIM[s.idp]:null, id:s.actor==="client"?CLIENT_CLAIM[s.idp]:"act.sub"} : null;
   // auth
   let auth;
   if(s.cred==="apikey") auth = pr?{plugin:"key-auth",mode:"principals"}:{plugin:"key-auth",mode:"consumers"};
@@ -605,14 +609,15 @@ function derive(s){
   if(pr && claimCel(s)) notes.push("One request carries both identities. openid-connect verifies the token, looks up the principal (sending the JIT claims, if any), then attaches groups; the ACL runs after it. So one allow_when can combine both, e.g. access_token.claims for the group and principal.metadata.bu for the business unit. Claims are as fresh as the token; the principal can be up to one cache period old.");
   if(s.access==="rules"){
     warns.push("Turning on access_policy_engine makes the gateway deny by default: every principal without an allow rule gets 403 on all its models and MCP servers, not only this one. Create the allow rules first. To undo it, set access_policy_engine.enabled to false; the rules are kept.");
+    if(jit) warns.push("First calls can be refused: in lab runs, some callers in the right group got 403 on the call that created their principal, and kept getting it until the gateway refreshed its cached principal (about 4 minutes with ttl_secs: 300, so longer with the default 600). Create principals and their group membership ahead when a first call must work.");
     notes.push(`Access rules belong to the Konnect organization and are enforced on each AI Gateway that turns the engine on. A deny always wins over an allow. Rules can target a group, one user or agent, or everyone; ${s.target==="mcp"?"a rule on an MCP server can list the tools it allows, and matches those tool names on every server":"a model rule matches the name the client sends (the alias if the model has one) and accepts wildcards (gpt-*)"}.`);
     notes.push("A new organization-wide rule applies within about 30 seconds. A rule on a group or a principal, and a membership change, apply when the cached principal expires (directory ttl_secs, 10 minutes by default).");
     notes.push("Access rules, access.acls and the ACL policy are evaluated independently: a refusal from any of them rejects the request.");
   }
   if(actor){
-    notes.push(`The employee is the subject and ${actor.name} the actor: ${actor.claim?`the strategy reads the agent's OAuth client from ${actor.claim}`:"the strategy reads the agents from act.sub, outermost first"} and looks it up in the same directory. Create each agent's principal first: an agent the directory doesn't know gets 401 (error_on_miss). An actor never brings its own Consumer Groups.`);
+    notes.push(`The employee is the subject and ${actor.name} the actor: ${actor.claim?`the strategy reads the agent's OAuth client from ${actor.claim}`:"the strategy reads the agents from act.sub, outermost first"} and looks it up in the same directory. Create each agent's principal first: ${jit?"with provisioning on the first call, Konnect also creates a principal for an agent it doesn't know, as a user without metadata, and the kind can't change later":"an agent the directory doesn't know gets 401 (error_on_miss)"}. An actor never brings its own Consumer Groups.`);
     if(allowWhen(s,{idp,tgt,actor})) notes.push(`The ACL needs both: the employee's subscription and an agent with approved: true in its metadata. So an employee calling without a registered agent gets 403.${actor.claim?"":" Tokens without an act claim have no actor."}`);
-    else warns.push(`This access option doesn't check the agent: any agent the directory knows gets what the employee has. To require an approved one, ${s.access==="rules"?"write a Cedar access rule that tests the actors":`pick an allow_when option (principal metadata or groups claim) and add: ${ACTOR_CEL}`}.`);
+    else warns.push(`This access option doesn't check the agent: ${jit?"any agent, even one never registered (the first call creates its principal),":"any agent the directory knows"} gets what the employee has. To require an approved one, ${s.access==="rules"?"write a Cedar access rule that tests the actors":`pick an allow_when option (principal metadata or groups claim) and add: ${ACTOR_CEL}`}.`);
   }
   if(ai && s.access==="meta") notes.push(`${tgt.kind==="model"?"Model":tgt.kind==="agent"?"Agent":"MCP server"} access.acls.allow_when needs kongctl 1.23+ (AI Gateway runtime ${s.target==="mcp"?"2.3":"2.2"}+). One rule type per ACL: allow_when replaces allow.`);
   // Missing or unknown token. The converter drops the anonymous fallback on a model with one auth strategy and never adds one to
@@ -632,6 +637,7 @@ function derive(s){
   if(ai1 && oidcLike(s)) notes.push("Plain openid-connect accepts several issuers on one route (issuers_allowed + extra_jwks_uris).");
   if(ai1 && plans.includes("llm")) warns.push("ai-rate-limiting-advanced policy mode has no credential matcher on 3.15 to 3.17: per-caller budgets without Consumers use the deprecated llm_providers mode with identifier: credential.");
   if(ai1 && s.target==="a2a") notes.push("ai-a2a-proxy needs Kong Gateway 3.14+ and is generally available.");
+  if(s.idp==="entra") notes.push("Register the gateway as an API in Entra ID (app registration, access token version 2) and put its client ID in audience_required: v2.0 tokens carry it as aud, whatever the Application ID URI. "+(s.caller==="employees"?"Assign users or groups to its app roles to fill the roles claim.":"Assign its app roles to the calling app (an admin consents) to fill the roles claim."+(jit?" azp is a client ID, so JIT principals show a GUID as display name.":"")));
   if(s.idp==="entra" && cl) warns.push("Entra ID groups are object IDs. Use app roles (roles claim) and name the groups after the roles.");
   if(pr) warns.push("Principals are cached on the data plane (10 min by default): metadata changes are not instant.");
   if(pr && (aigw24(s)||gw317(s))) notes.push((ai?"AI Gateway 2.4":"Kong Gateway 3.17")+" refreshes a cached principal in the background during the last quarter of its TTL and keeps serving it while Kong Identity is briefly unreachable. Data plane nodes can also share the cache through Redis (principals_cache on key-auth and openid-connect).");
@@ -655,12 +661,13 @@ function derive(s){
   if(princClaim) notes.push(`The principal lookup reads principal_claim (default sub), so the strategy sets principal_claim: [${princClaim}] to match the oidc identity on ${princClaim}.`);
   if(jit){
     const jm=jit.mapping.metadata||{}, mk=Object.keys(jm);
-    notes.push(`Automatic user provisioning (JIT): no principal to create per ${jit.emp?"employee":"caller"}. On ${who.name}'s first call the lookup finds no principal, and the trusted IdP (jit_provisioning_enabled, "Automatic user provisioning" in Konnect) creates one keyed on ${jit.mapping.identifier||"sub"}. principals.jit.claims sends ${jit.claims.join(", ")} with the lookup; ${jit.emp?`the trusted IdP mapping ("Set metadata") turns them into the display name, an email identity and metadata (${mk.join(", ")})`:`the trusted IdP mapping turns them into groups${mk.length?` and metadata (${mk.join(", ")})`:""}; the display name is the ${jit.mapping.identifier||"sub"} value`}. On later calls Kong Identity rewrites the mapped keys and keeps the others.`);
+    notes.push(`Automatic user provisioning (JIT): no principal to create per ${jit.emp?"employee":"caller"}. On ${who.name}'s first call the lookup finds no principal, and the trusted IdP (jit_provisioning_enabled, "Automatic user provisioning" in Konnect) creates one keyed on ${jit.mapping.identifier||"sub"}. principals.jit.claims sends ${jit.claims.join(", ")} with the lookup; ${jit.emp?`the trusted IdP mapping ("Set metadata") turns them into the display name, an email identity and metadata (${mk.join(", ")})`:`the trusted IdP mapping turns them into the display name (${jit.mapping.display_name}, the client), groups${mk.length?` and metadata (${mk.join(", ")})`:""}. Konnect refuses ${jit.mapping.display_name==="cid"?"client_id and similar claims":jit.mapping.display_name} as the identifier, hence ${jit.mapping.identifier||"sub"}`}. On later calls Kong Identity rewrites the mapped keys and keeps the others.`);
     if(jm.consumer_groups||jm.subscriptions) notes.push(`The ${idp.groups} claim fills ${["consumer_groups","subscriptions"].filter(k=>jm[k]).join(" and ")}: name the ${idp.label} groups after ${jm.consumer_groups?`the Consumer Groups (${groups.map(g=>g.name).join(", ")})`:""}${jm.consumer_groups&&jm.subscriptions?" and ":""}${jm.subscriptions?`the ${tgt.kind}s (${tgt.name})`:""}. ${jit.emp?"department fills bu: a missing claim leaves the key unset.":"A client credentials token carries this claim only if the IdP is set up for it (app roles in Entra ID)."}`);
     notes.push(`The mapping also puts the principal in Kong Identity groups named after its ${idp.groups} claim (created if missing, 100 per token). They are not Consumer Groups: plans and subscription ACLs use metadata.consumer_groups. Kong Identity groups show in analytics (principal.groups) and in CEL as {id, type} entries, so an allow_when on one needs its UUID: principal.groups.exists(g, g.id == "<group id>").`);
     notes.push("IdP changes reach the gateway when its cached principal expires: the directory's ttl_secs (600 s by default, 300 s minimum). A group added in the IdP opens access up to that long after the next token.");
     if(!vault) notes.push("Trusted IdPs live under Token Vault: the directory needs vault_enabled: true even without a Token Vault provider (Konnect answers 403 \"Token vault is not enabled for this directory\" otherwise). Keep vault_access_enabled off on the trusted IdP.");
     notes.push("With provisioning off, a caller without a principal gets 401 (principals.error_on_miss, default true). Without principals.enabled there is no principal at all: the caller is only a credential (the credential_claim value).");
+    warns.push("A directory has one trusted IdP per issuer, with one identifier claim. If employees and apps from the same issuer are both provisioned on the first call, key both on the same claim"+(s.idp==="entra"?" (oid works for both)":" (sub works for both)")+".");
     if(!jit.emp) warns.push(`Konnect creates JIT principals as users, and the kind can't be changed later: ${who.name} shows up under Users, not ${s.caller==="agents"?"Agents, and access rules written for agents don't match it":"as an app"}. Create its principal ahead if that matters.`);
   }
   return {ai,ai1,aiAny,pr,cl,co,who,idp,tgt,credClaim,groups,meta,warns,notes,auth,authStrategy,an,plans,vault,princClaim,jit,actor,buExpr};
@@ -765,7 +772,7 @@ function buildSeq(s,d){
     steps.push({f:"auth",t:"dir",l:tokenFlow?"fetch principal (mTLS, cached)":"authenticate key (mTLS, cached)",h:"Principal lookup",p:d.idp===IDP.ki?"Linked by an auth_server_client identity (auth server + client_id).":d.jit?`Lookup by issuer + ${d.princClaim||"sub"}, with the claims in principals.jit. First call: no principal yet, so the trusted IdP provisions one (JIT) and maps the claims to metadata.`:tokenFlow?`Linked by an oidc identity: issuer + ${d.credClaim}.`:"Key hash checked in the directory."});
     steps.push({f:"dir",t:"auth",l:`principal ${who.name} + metadata`,h:"Identity and metadata",p:"Metadata drives groups, limits and conditions.",set:{principal:`${who.name}\nmetadata: ${JSON.stringify(d.meta)}`}});
     if(d.actor){
-      steps.push({f:"auth",t:"dir",l:`fetch actor (${d.actor.id})`,h:"Which agent is calling?",p:"A second lookup in the same directory, with the same cache. An agent the directory doesn't know gets 401."});
+      steps.push({f:"auth",t:"dir",l:`fetch actor (${d.actor.id})`,h:"Which agent is calling?",p:"A second lookup in the same directory, with the same cache. "+(d.jit?"An agent the directory doesn't know gets a principal too, without approval.":"An agent the directory doesn't know gets 401.")});
       steps.push({f:"dir",t:"auth",l:`actor ${d.actor.name}`,h:"The agent, next to the employee",p:`The subject stays ${who.name}. Rules read the agent as actors, with its own metadata and groups.`,set:{principal:`${who.name}\nmetadata: ${JSON.stringify(d.meta)}\nactors: [${d.actor.name} { approved: true }]`}});
     }
   }
@@ -901,7 +908,7 @@ function genDeclarativeAI1(s,d){
         config:
           issuer: ${iss}/.well-known/openid-configuration
           auth_methods: [bearer]
-          audience_required: [kong-gateway]
+          audience_required: [${audOf(s)}]
 ${d.cl||d.pr?`          credential_claim: [${d.credClaim}]\n`:""}${d.cl&&g.length?`          consumer_groups_claim: [${d.idp.groups}]\n          consumer_groups_optional: ${s.access!=="subcg"}\n`:""}${s.access==="claimacl"&&s.target!=="mcp"&&!claimCel(s)?`          authenticated_groups_claim: [${d.idp.groups}]\n`:""}${d.co?`          consumer_claim: [${d.credClaim||"sub"}]\n          consumer_by: [custom_id]\n`:""}${d.pr?`          principals: { enabled: true, directory: default, match_consumer_groups: true, error_on_miss: true${prExtraYaml(d)} }\n`:""}          cache_tokens_salt: change-me
           ssl_verify: true`:`      - name: key-auth
         config:
@@ -972,7 +979,7 @@ function genDeclarative(s,d){
     config:
       issuer: ${iss}/.well-known/openid-configuration
       auth_methods: [bearer]
-      audience_required: [kong-gateway]
+      audience_required: [${audOf(s)}]
 ${d.cl||d.pr?`      credential_claim: [${d.credClaim}]\n`:""}${d.cl&&d.groups.length?`      consumer_groups_claim: [${d.idp.groups}]\n      consumer_groups_optional: ${s.access!=="subcg"}\n`:""}${d.co?`      consumer_claims: [[${d.credClaim||"sub"}]]\n      consumer_by: [custom_id]\n`:""}${d.pr?`      principals: { enabled: true, directory: default, match_consumer_groups: true, error_on_miss: true${prExtraYaml(d)} }\n`:""}${d.vault&&d.vault.mode==="user"?`      client_id: [kong-vault-enrollment]   # public client: redirect URI https://<gateway>/_vault/callback/initiate (enrollment sign-in)\n`:""}      cache_tokens_salt: change-me
       ssl_verify: true${d.vault&&d.vault.mode==="user"?`
     token_vault: { enable_credential_manager: true }   # enrollment protection + self-service connectors page
@@ -1122,7 +1129,7 @@ ${cgs?`    consumer_groups:\n${cgs.replace(/^/gm,"  ")}\n`:""}${cons}${pol.lengt
         config:
           issuer: ${iss}/.well-known/openid-configuration
           auth_methods: [bearer]
-          audience_required: [kong-gateway]
+          audience_required: [${audOf(s)}]
 ${d.cl||d.pr?`          credential_claim: [${d.credClaim}]\n`:""}${d.cl&&d.groups.length?`          consumer_groups_claim: [${d.idp.groups}]\n          consumer_groups_optional: ${s.access!=="subcg"}\n`:""}${s.access==="claimacl"&&!claimCel(s)?`          authenticated_groups_claim: [${d.idp.groups}]\n`:""}${d.co?`          consumer_claim: [${d.credClaim||"sub"}]\n          consumer_by: [custom_id]\n`:""}${d.pr?`          principals: { enabled: true, directory: default, match_consumer_groups: true, error_on_miss: true${prExtraYaml(d)} }\n`:""}          cache_tokens_salt: change-me
           ssl_verify: true`:`      - name: key-auth
         config:
@@ -1226,7 +1233,7 @@ curl -s "$KONNECT_API/v3/portals/$PORTAL/applications?filter%5Bname%5D%5Beq%5D=$
 /** Token Vault setup on the directory: enable, vault key, trusted IdP, provider, shared credential. */
 function apiVault(s,d){
   const v=d.vault, out=[], j=o=>JSON.stringify(o);
-  out.push(`# Token Vault: enable it on the directory
+  if(!d.jit) out.push(`# Token Vault: enable it on the directory
 curl -s -X PATCH $KONNECT_API/v2/directories/$DIR -H "$H" -H 'content-type: application/json' -d '{"vault_enabled":true}'`);
   out.push(`# Vault key: Konnect keeps the public half, the data planes keep vault-private.pem (never commit it)
 openssl genrsa -out vault-private.pem 2048 && openssl rsa -in vault-private.pem -pubout -out vault-public.pem
@@ -1279,7 +1286,7 @@ curl -s -X POST $KONNECT_API/v1/auth-servers/$AS/claims -H "$H" -H 'content-type
 DIR=$(curl -s $KONNECT_API/v2/directories -H "$H" | jq -r '.data[0].id // empty')
 [ -n "$DIR" ] || DIR=$(curl -s -X POST $KONNECT_API/v2/directories -H "$H" -H 'content-type: application/json' \\
   -d '{"name":"default","allow_all_control_planes":true}' | jq -r .id)`);
-  if(d.jit && !d.vault) out.push(`# Token Vault: enable it on the directory (trusted IdPs need it: Konnect answers 403 "Token vault is not enabled" otherwise)
+  if(d.jit) out.push(`# Token Vault: enable it on the directory (trusted IdPs need it: Konnect answers 403 "Token vault is not enabled" otherwise)
 curl -s -X PATCH $KONNECT_API/v2/directories/$DIR -H "$H" -H 'content-type: application/json' -d '{"vault_enabled":true}'`);
   if(d.jit) out.push(`# Trusted IdP with automatic user provisioning: the ${d.jit.emp?"employee":"caller"}'s principal is created on the first call
 # (Konnect: AI → Access Management → Identity Providers · "Automatic user provisioning" + "Set metadata")
@@ -1325,6 +1332,140 @@ curl -s -X POST $KONNECT_API/v1/agents/$A/principals -H "$H" -H 'content-type: a
   -d '{"principal_id":"'$P'","directory_id":"'$DIR'"}'`);
   if(out.length===1) out.push("# Nothing to call: everything for this workflow is declarative.");
   return {lang:"bash",title:"Konnect API",text:out.join("\n\n").split(/\n\n(?=# )/).map(tagApiBlock).join("\n\n")};
+}
+
+/** The same Kong Identity setup with kongctl: a script that writes the files and applies them in order. The gateway file comes after. */
+function genKongctlIdentity(s,d){
+  if(d.portal) return {lang:"bash",title:"kongctl identity",text:""};
+  const q=v=>/^[A-Za-z][\w.-]*$/.test(String(v))&&!/^(true|false|null|yes|no|on|off)$/i.test(v)?String(v):JSON.stringify(v), inl=o=>"{ "+Object.entries(o).map(([k,v])=>`${k}: ${Array.isArray(v)?`[${v.map(q).join(", ")}]`:typeof v==="object"?inl(v):typeof v==="string"?q(v):v}`).join(", ")+" }";
+  const ki=s.idp==="ki", dir=d.pr||d.vault, v=d.vault, managed=!!(d.jit||v), rules=s.access==="rules", who=d.who.name, me=s.caller==="employees"?who:"<client_id>";
+  const o=[`# kongctl 1.33+ · log in first: kongctl login (or set KONGCTL_DEFAULT_KONNECT_PAT)`];
+  if(managed) o.push(`# 1. Directory: kongctl must manage it to add trusted IdPs and Token Vault objects.
+# Adopt the existing "default" directory. Skip this line if you have none: the apply below creates it
+kongctl adopt identity directory default --namespace acme-identity
+cat > directory.yaml <<'EOF'
+_defaults: { kongctl: { namespace: acme-identity } }
+identity:
+  directories:
+    - ref: directory
+      name: default
+      allow_all_control_planes: true   # if you adopted a directory limited to some control planes, keep its own values here and below
+      vault: { enabled: true }         # must be on before its keys, providers and trusted IdPs are planned
+EOF
+kongctl apply -f directory.yaml`);
+  if(v) o.push(`# Vault key: Konnect keeps the public half, the data planes keep vault-private.pem (never commit it)
+openssl genrsa -out vault-private.pem 2048 && openssl rsa -in vault-private.pem -pubout -out vault-public.pem`);
+  const env=[]; if(v&&(v.auth==="client"||v.auth==="custom")) env.push(`export UPSTREAM_CLIENT_SECRET="<oauth app client secret>"`); if(v&&v.auth==="static") env.push(`export UPSTREAM_API_KEY="<upstream api key>"`);
+  if(env.length) o.push(`# Secrets are read at apply time and never written to the file\n${env.join("\n")}`);
+  const y=["_defaults: { kongctl: { namespace: acme-identity } }","identity:"];
+  if(ki){
+    y.push(`  auth_servers:
+    - ref: acme
+      name: acme
+      audience: kong-gateway
+      scopes:
+        - { ref: invoke, name: ${d.aiAny?"llm.invoke":"orders.read"}, enabled: true }`);
+    const cl=[];
+    if(s.target==="a2a") cl.push(["allowed-skills","allowed_skills","skills"]);
+    if(d.cl&&d.groups.length) cl.push(["groups","groups","groups"]);
+    if(cl.length) y.push(`      claims:                          # templated from the client labels\n`+cl.map(([ref,n,l])=>`        - ref: ${ref}-claim
+          name: ${n}
+          value: '\${ .Client.Labels.${l} | default "" | splitList "." | toJson }'
+          include_in_token: true
+          include_in_all_scopes: true
+          enabled: true`).join("\n"));
+    y.push(`      clients:
+        - ref: ${who}-client
+          name: ${who}
+          grant_types: [client_credentials]
+          response_types: [token]
+          allow_scopes: [!ref invoke#id]
+          labels: ${inl(Object.assign({app:who},s.target==="a2a"?{skills:"search_flights.get_booking"}:{}))}`);
+  }
+  if(dir){
+    y.push(`  directories:\n    - ref: directory`);
+    y.push(managed?`      name: default\n      allow_all_control_planes: true`:`      _external: { selector: { matchFields: { name: default } } }   # the existing directory, left as is`);
+    if(v){
+      const P=[`            template_name: ${v.tpl}`,`            credential_type: ${v.mode==="shared"?"shared":"user"}`];
+      if(v.auth==="client"||v.auth==="custom") P.push(`            client_id: "<oauth app client id>"`,`            client_secret: !secret { source: !env UPSTREAM_CLIENT_SECRET }`);
+      if(v.auth==="custom") P.push(`            authorization_endpoint: https://auth.internal.example/authorize`,`            token_endpoint: https://auth.internal.example/token`);
+      if(v.auth==="static") P.push(`            shared_credentials:\n              - { ref: upstream-key, secret: !secret { source: !env UPSTREAM_API_KEY } }`);
+      y.push(`      vault:
+        enabled: true
+        keys:
+          - { ref: vault-v1, name: v1, public_key: !file vault-public.pem }
+        providers:
+          - ref: upstream
+            name: ${v.name}
+${P.join("\n")}`);
+    } else if(managed) y.push(`      vault: { enabled: true }`);
+    if(d.jit||(v&&v.subject==="access_token")) y.push(`      trusted_idps:
+        - ref: ${s.idp}-idp
+          issuer_url: ${ki?"!env KI_ISSUER":d.idp.issuer}   # must equal the token's iss
+          display_name: ${d.idp.label}
+          vault_access_enabled: ${!!(v&&v.subject==="access_token")}${d.jit?`
+          jit_provisioning_enabled: true   # principals are created on the first call
+          jit:
+            mapping: ${inl(d.jit.mapping)}`:""}`);
+    const pr=[];
+    if(d.pr&&!d.jit) pr.push(`        - ref: ${who}
+          display_name: ${who}${principalType(s)?`\n          type: ${principalType(s)}`:""}
+          metadata: ${inl(d.meta)}
+${s.cred==="apikey"?`          api_keys:\n            - { ref: ${who}-key, type: v1, name: ${who} }   # generated: saved by --secret-output-dir`
+  :`          identities:\n            - ${ki?`{ ref: ${who}-login, type: auth_server_client, auth_server_id: !ref acme#id, client_id: !ref ${who}-client#id }`
+    :`{ ref: ${who}-login, type: oidc, issuer: "${d.idp.issuer}", claim: { name: ${d.credClaim}, value: ${q(me)} } }`}`}`);
+    if(d.actor) pr.push(`        - ref: ${d.actor.name}                # the agent acting for the employee; approved is what the ACL checks
+          display_name: ${d.actor.name}
+          type: agent
+          metadata: { approved: true }
+          identities:
+            - { ref: ${d.actor.name}-login, type: oidc, issuer: "${d.idp.issuer}", claim: { name: ${d.actor.id}, value: "${d.actor.claim?"<agent client_id>":"<agent sub>"}" } }`);
+    if(pr.length) y.push(`      principals:\n${pr.join("\n")}`);
+    if(rules) y.push(`      groups:
+        - ref: users
+          name: ${d.tgt.name}-users
+          type: group${d.jit?`   # members come from the ${d.idp.groups} claim (JIT)`:`
+          memberships:
+            - { ref: ${who}-member, member: { type: principal, id: !ref ${who}#id } }`}`);
+  }
+  if(rules) y.push(`policies:
+  acls:                                # allow rule first: the gateway file turns the engine on
+    - ref: users-rule
+      display_name: ${d.tgt.name}-users
+      type: definition
+      effect: allow
+      anchor: { type: group, directory_id: !ref directory#id, id: !ref users#id }
+      resources: [${s.target==="mcp"?`{ type: McpServer, name: ${d.tgt.name} }`:`{ type: Model, model_id: ${d.tgt.name} }`}]`);
+  const gen=ki||(d.pr&&s.cred==="apikey"), flag=gen?" --secret-output-dir ./private-keys":"";
+  const ya=y.join("\n"), two=ki&&/!env KI_ISSUER/.test(ya);
+  if(two){   // the trusted IdP needs the issuer URL, known once the auth server exists
+    const i=ya.indexOf("\n  directories:");
+    o.push(`# ${managed?2:1}. Auth server and client. The client secret is saved in ./private-keys: keep it out of Git
+cat > auth-server.yaml <<'EOF'
+${ya.slice(0,i)}
+EOF
+kongctl apply -f auth-server.yaml${flag}
+export KI_ISSUER=$(kongctl get identity auth-servers -o json | jq -r '.[] | select(.name=="acme") | .issuer')`);
+  }
+  o.push(`# ${(managed?2:1)+(two?1:0)}. ${dir?"Kong Identity objects":"Auth server and client"}${gen&&!two?`. Generated secrets are saved in ./private-keys: keep them out of Git`:""}
+cat > identity.yaml <<'EOF'
+${ya}
+EOF
+kongctl apply -f identity.yaml${two?"":flag}`);
+  const tok=`export KONNECT_API=https://us.api.konghq.com   # your region; the calls below use the same token\nexport H="Authorization: Bearer $KONNECT_TOKEN"`, api=[];
+  const DIRID=`DIR=$(curl -s $KONNECT_API/v2/directories -H "$H" | jq -r '.data[] | select(.name=="default") | .id')`;
+  if(v&&v.mode==="shared"&&v.auth!=="static") api.push(`# Shared credential: admin enrollment (open the URL once and authorize the shared ${v.label} account)
+PROV=$(curl -s $KONNECT_API/v2/directories/$DIR/vault/providers -H "$H" | jq -r '.data[] | select(.name=="${v.name}") | .id')
+curl -s -X POST $KONNECT_API/v2/directories/$DIR/vault/providers/$PROV/credentials -H "$H" -H 'content-type: application/json' -d '{}' | jq -r .enrollment_url`);
+  if(s.caller==="agents"&&d.pr&&!d.jit&&s.deploy==="konnect") api.push(`# Register the calling agent in Konnect Catalog (beta) and link its principal
+P=$(curl -s "$KONNECT_API/v2/directories/$DIR/principals?page%5Bsize%5D=100" -H "$H" | jq -r '[.data[] | select(.display_name=="${who}")][0].id')
+A=$(curl -s -X POST "$KONNECT_API/v1/agents?create_version=false" -H "$H" -H 'content-type: application/json' \\
+  -d '{"source_type":"manual","slug":"${who}","display_name":"${who}"}' | jq -r .id)
+curl -s -X POST $KONNECT_API/v1/agents/$A/principals -H "$H" -H 'content-type: application/json' \\
+  -d '{"principal_id":"'$P'","directory_id":"'$DIR'"}'`);
+  if(api.length) o.push(`# No kongctl resource for the rest: Konnect API calls\n${tok}\n${DIRID}`,...api);
+  o.push(`# Then apply the gateway configuration (${d.ai?s.deploy==="konnect"?"kongctl · gateway":"deck ai sync":"decK"} tab)`);
+  return {lang:"bash",title:"kongctl identity",text:o.join("\n\n")};
 }
 
 function genTfPortal(s,d){
@@ -1443,8 +1584,8 @@ resource "konnect_identity_trusted_idp" "${s.idp}" {
   vault_access_enabled     = ${!!(d.vault&&d.vault.subject==="access_token")}
   jit = {
     mapping = {
-${m.identifier?`      identifier   = "${m.identifier}"\n`:""}${m.display_name?`      display_name = "${m.display_name}"
-      email        = "${m.email}"
+${m.identifier?`      identifier   = "${m.identifier}"\n`:""}      display_name = "${m.display_name}"
+${m.email?`      email        = "${m.email}"
 `:""}      groups       = "${m.groups}"   # Kong Identity groups, not Consumer Groups${md?`
       metadata     = { ${md} }`:""}
     }
@@ -1560,7 +1701,7 @@ resource "konnect_ai_gateway_settings" "acme" {
   config = {
 ${oc?`    issuer            = "${d.idp.issuer}/.well-known/openid-configuration"
     auth_methods      = ["bearer"]
-    audience_required = ["kong-gateway"]
+    audience_required = [${audOf(s).startsWith('"')?audOf(s):`"${audOf(s)}"`}]
 ${d.cl||d.pr?`    credential_claim  = ["${d.credClaim}"]\n`:""}${d.cl&&d.groups.length?`    consumer_groups_claim = ["${d.idp.groups}"]\n`:""}    ssl_verify        = true`:`    key_names       = ["apikey"]\n    identity_realms = []`}
 ${d.pr?`    principals = { enabled = true, directory = "default"${prExtraTf(d)} }`:""}
   }
@@ -1644,7 +1785,7 @@ ${d.pr?`    principals = { enabled = true, directory = "default"${prExtraTf(d)} 
     config = {
 ${oc?`      issuer            = "${d.idp.issuer}/.well-known/openid-configuration"
       auth_methods      = ["bearer"]
-      audience_required = ["kong-gateway"]
+      audience_required = [${audOf(s).startsWith('"')?audOf(s):`"${audOf(s)}"`}]
 ${d.cl||d.pr?`      credential_claim  = ["${d.credClaim}"]\n`:""}${d.cl&&d.groups.length?`      consumer_groups_claim = ["${d.idp.groups}"]\n`:""}      cache_tokens_salt = "change-me"\n      ssl_verify        = true`:bearerKeys(s)?`      key_names = ["apikey", "x-api-key", "authorization"]\n      header_auth_schemes = ["Bearer"]`:`      key_names = ["apikey"]`}
 ${d.pr?`      principals = { enabled = true, directory = "default", error_on_miss = true${oc?", match_consumer_groups = true":""}${prExtraTf(d)} }`:""}
     }${oc&&d.vault&&d.vault.mode==="user"?`
@@ -1708,7 +1849,7 @@ ${d.vault?`  # token_vault = { provider = "${d.vault.name}" }, datastores = [{ n
   config = {
 ${oc?`    issuer            = "${d.idp.issuer}/.well-known/openid-configuration"
     auth_methods      = ["bearer"]
-    audience_required = ["kong-gateway"]
+    audience_required = [${audOf(s).startsWith('"')?audOf(s):`"${audOf(s)}"`}]
 ${d.cl||d.pr?`    credential_claim  = ["${d.credClaim}"]\n`:""}${d.cl&&d.groups.length?`    consumer_groups_claim = ["${d.idp.groups}"]\n`:""}    ssl_verify        = true`:`    key_names       = ["apikey"]\n    identity_realms = []`}
 ${d.pr?`    principals = { enabled = true, directory = "default"${prExtraTf(d)} }`:""}
   }
@@ -1803,7 +1944,9 @@ function applyPlan(s,d,cfg,tabs){
   const apiOnly=/↳ API only/.test(api), tfAlt=/↳ or Terraform/.test(api);
   const declName=d.ai?(s.deploy==="konnect"?"kongctl":"deck ai sync"):"decK";
   if(has("api")){
-    const items=[{tab:"api",role:apiOnly?"required":"choice",text:apiOnly
+    const kid=has("kid");   // the kongctl script covers everything, API-only calls included
+    const items=[...(kid?[{tab:"kid",role:"recommended",text:`Writes the files and applies them in order${apiOnly?", then makes the calls kongctl has no resource for":""}.`}]:[]),
+      {tab:"api",role:apiOnly&&!kid?"required":"choice",text:kid?"The same setup as curl calls.":apiOnly
       ?(d.portal?"Portal applications and registrations, plus the blocks marked \"API only\".":"The blocks marked \"API only\" have no decK, kongctl or Terraform resource.")
       :"Each block names its Terraform equivalent."}];
     if(has("tf")&&tfAlt) items.push({tab:"tf",role:apiOnly?"partial":"choice",text:apiOnly
@@ -1813,7 +1956,7 @@ function applyPlan(s,d,cfg,tabs){
             /Catalog → API packages/.test(api)?"API packages are configured in the console (Catalog → API packages).":""].filter(Boolean).join(" ")});
   }
   const gw=[{tab:"decl",role:has("tf")?"recommended":"required",text:"The complete gateway configuration."}];
-  if(has("tf")) gw.push({tab:"tf",role:"partial",text:d.ai?"Creates the gateway, auth strategies and groups; model, agent and MCP bodies stay in kongctl."
+  if(has("tf")) gw.push({tab:"tf",role:"partial",text:d.ai?"Creates the gateway, auth strategies and groups; model, agent and MCP bodies stay in the kongctl file."
     :"A starting point for the same entities; not every plugin is written out."});
   const aclTest = s.target==="mcp" && s.access && s.access!=="none"
     ? `Before go-live, test the MCP server with an allowed caller, a caller outside the ${s.access==="meta"?"subscription":"group"}, ${d.actor&&allowWhen(s,d)?"an agent without approved: true, ":""}and a caller with ${s.access==="meta"?"no subscriptions in its metadata":s.access==="claimacl"?"an empty groups claim":"no group at all"}. If you add per-tool ACLs, also test a caller allowed only some tools: a denied tool returns an error.` : "";
@@ -1823,7 +1966,7 @@ function applyPlan(s,d,cfg,tabs){
   if(steps.length>1) steps[0].note=[steps[0].note,s.access==="rules"?"Do this first: once the gateway configuration turns on the Access Policy Engine, principals without an allow rule get 403.":"Do this first: the gateway configuration refers to it."].filter(Boolean).join(" ");
   return steps;
 }
-function outputTabs(s,cfg){ return ["decl",...(/Nothing to call/.test(cfg.api.text)?[]:["api"]),...(s.deploy==="konnect"?["tf"]:[])]; }
+function outputTabs(s,cfg){ const api=!/Nothing to call/.test(cfg.api.text); return ["decl",...(api&&cfg.kid&&cfg.kid.text?["kid"]:[]),...(api?["api"]:[]),...(s.deploy==="konnect"?["tf"]:[])]; }
 
 /* ---------- scenario IDs ----------
    An ID names one complete set of answers and the app version that minted it: v<semver>-<format><payload><check>.
@@ -1965,11 +2108,11 @@ function renderResult(){
   r.hidden=false; const d=derive(S); const ENR=hasEnrollView(d); if(!ENR) seqView="steady";
   const pickSeq=()=>seqView==="enroll"?buildSeqEnroll(S,d):buildSeq(S,d); seq=pickSeq();
   const lab=labMatch(S);
-  const CFG={decl:genDeclarative(S,d),api:genApi(S,d),tf:genTf(S,d)};
+  const CFG={decl:genDeclarative(S,d),kid:genKongctlIdentity(S,d),api:genApi(S,d),tf:genTf(S,d)};
   const tabs=outputTabs(S,CFG);
   const PLAN=applyPlan(S,d,CFG,tabs);
   const E2E=e2eStatus(S,CFG);
-  const TABNAME={decl:d.ai?(S.deploy==="konnect"?"kongctl":"deck ai sync"):"decK",api:"Konnect API",tf:"Terraform"};
+  const TABNAME={decl:d.ai?(S.deploy==="konnect"?"kongctl · gateway":"deck ai sync"):"decK",kid:"kongctl · identity",api:"Konnect API",tf:"Terraform"};
   const ROLE={required:"required",recommended:"recommended",choice:"either",partial:"partial"};
   if(!tabs.includes(tab)) tab="decl";
   const summary=[
@@ -2006,8 +2149,8 @@ function renderResult(){
    </div>
    <div class="panel"><div class="howto" id="howto"><h3>How to apply</h3><ol>${PLAN.map(st=>`<li class="step"><b>${esc(st.title)}</b>${st.items.map((it,i)=>`${i?`<span class="or">${it.join||(it.role==="choice"||it.role==="partial"?"or":"and")}</span>`:""}<span class="it"><button class="tablink" data-goto="${it.tab}">${esc(TABNAME[it.tab])}</button><span class="role ${it.role}">${ROLE[it.role]}</span><span>${esc(it.text)}</span></span>`).join("")}${st.note?`<div class="note">${esc(st.note)}</div>`:""}</li>`).join("")}</ol></div>
      <div class="tabs" role="tablist">
-       <button role="tab" data-t="decl">${d.ai?(S.deploy==="konnect"?"kongctl":"deck ai sync"):"decK"}</button>
-       ${tabs.includes("api")?`<button role="tab" data-t="api">Konnect API</button>`:""}${tabs.includes("tf")?`<button role="tab" data-t="tf">Terraform</button>`:""}</div>
+       <button role="tab" data-t="decl">${TABNAME.decl}</button>
+       ${tabs.includes("kid")?`<button role="tab" data-t="kid">${TABNAME.kid}</button>`:""}${tabs.includes("api")?`<button role="tab" data-t="api">Konnect API</button>`:""}${tabs.includes("tf")?`<button role="tab" data-t="tf">Terraform</button>`:""}</div>
      <div class="codewrap"><button class="btn copy" id="bcopy">Copy</button><pre class="code" id="code"></pre></div></div>`;
   drawSeq(); moveTo(seq.steps.length-1,false);
   r.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>{ if(seqView===b.dataset.view) return;

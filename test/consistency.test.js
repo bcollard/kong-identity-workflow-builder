@@ -223,7 +223,7 @@ test("How to apply: every tab is placed, API-only sections make the API tab requ
       if (!ROLES.has(i.role)) fail(s, `role ${i.role}`);
     }
     const apiRole = plan.flatMap(st => st.items).find(i => i.tab === "api")?.role;
-    if (/↳ API only/.test(cfg.api.text) && tabs.includes("api") && apiRole !== "required") fail(s, "API-only sections but the API tab isn't required");
+    if (/↳ API only/.test(cfg.api.text) && tabs.includes("api") && !tabs.includes("kid") && apiRole !== "required") fail(s, "API-only sections but the API tab isn't required");
     if (s.deploy === "self" && !/database-backed/.test(plan.at(-1).note) && !d.ai) fail(s, "self-managed decK without the database note");
     // every section of the API tab carries a tag (except the env header)
     if (tabs.includes("api")) for (const sec of cfg.api.text.split(/\n\n(?=# )/).slice(0)) {
